@@ -202,6 +202,18 @@
 - **接口坑**：① `getAvailableStatus()`（@since 9 签名）返回 **void**，靠抛异常（12500010 未录入等）表示不可用，不能当 number 用；② 一个 `UserAuthInstance` 只能用一次，每次认证新建；③ `on('result')` 成功码是 `UserAuthResultCode.SUCCESS`（12500000）；④ challenge 要真字节数组，`Uint8Array(16)` 填随机数，别拿 UUID 字符串强转。
 - **锁的触发**：开关落 `jianyi_meta` 的 `app_lock_enabled`；「当前是否锁」落 `AppStorage('appLocked')`。Ability `onBackground`/`onForeground` 置锁，Index `aboutToAppear`（冷启动）+ `onPageShow`（回前台）看到锁就 `openLock()` push 独立 `pages/LockPage`。LockPage `onBackPress` 吞掉系统返回，认证成功 `unlock()` + `router.back()`。Bus 的 `lockShown` 防重复 push。开关在 GrowthView 底部，开启前用 `hasBiometric()` 探测设备已录入。
 - `hvigorw assembleHap` 已通过；**真机待验**：老库升级后数据完好且能开、rekeyEx 是否在你机型生效、锁屏拦截返回键、指纹/面容解锁、回前台重新锁。
+- **真机反馈（2026-12-03）**：点解锁没反应——认证面板弹出过，但成功后用静态 `router.back()`（API 18+ 废弃，真机不生效）跳转卡住 + `busy` 没复位按钮永久禁用。已改 `getUIContext().getRouter().back()`，见 3.17。
+
+### 3.17 真机首轮验收四连修（2026-12-03）
+
+真机跑起来后一轮反馈四个问题，全部定位修复 + 覆盖安装验证。详见 `.workbuddy/memory/2026-12-03.md`。
+
+- **应用锁卡死**：`LockPage` 认证成功后静态 `router.back()` 不生效 → 改 `this.getUIContext().getRouter().back()`，先 `unlock()` 再 pop；成功回调加 `hilog`（TAG `JianYiAuth`）。SDK 核对：`on('result')` 的 `IAuthCallback` 是 `{ onResult(result) }` 对象形式（SDK 10+），原写法正确，`SUCCESS=12500000` 也对，问题不在回调签名。
+- **锁死救急迁移**：用户设备已进不去、shell 无权改应用私有偏好（应用 uid ≠ shell）。`AppLock.repairLegacyLock()` 用 `lock_fix_v1` 标记在升级首次启动把旧 `app_lock_enabled` 强制关掉（数据不动），必须在 Index 读锁开关**之前**调用。真机已确认解锁。
+- **长按菜单偏移**：`Placement.TopLeft` 已把气泡放组件上方，`offset.y` 再取负会越推越远。三视图统一改 `offset: { x: Math.min(menuX, 220), y: menuY }`。`FingerInfo.localX/localY` 是相对组件的 vp 坐标（`component/gesture.d.ts`），与 bindPopup offset 同坐标系。
+- **阅读器二次进入黑屏**：`ReaderPage` 没释放书资源 → `aboutToDisappear()` 里 `controller.off('pageShow')` + `releaseBook()` + `started=false`（release 未 startPlay 时可能抛错，try/catch）。SDK 确认 `setPageConfig(ReaderSetting)` 可运行时改排版：加了字号 ±（12–30）、夜间模式切换，无需重启 startPlay。`book.filePath` 为空时给友好提示，不让 handlerFor 抛异常。
+- **示例数据全清**：`Seed.SEED_ENABLED=false` + `clearDemoDataIfNeeded()`（`demo_cleared_v1` 标记一次性清理）。8 张软删除表写 `deleted_at`；`habit_record` 无 `deleted_at`（硬删表）单独 `DELETE FROM`。坑：`throw err` 触发 arkts-limited-throw，要 `throw new Error(...)`。
+- **hdc 路径 / 安装**：本机 hdc 在 `sdk/default/openharmony/toolchains/hdc.exe`。Git Bash 下 `file send` 把 Windows 绝对路径拼到 cwd 后失败，改用 PowerShell 调 hdc。覆盖安装保留数据：`file send → bm install -p /data/local/tmp/xxx.hap → aa start -b <bundle> -a EntryAbility`。真机确认三标记生效 + 界面停在今日页 + 示例数据清空。
 
 ### 3.5 应用图标：分层资源与两处引用（2026-11-13）
 
@@ -295,7 +307,7 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 |---|---|---|
 | 系统返回键 / 侧滑返回 | ✅ 已接，行为已真机确认 | 搜索页 / 二级页由系统页面栈自动 pop；`Index.onBackPress` 管录入弹层、回今日、二次退出 Toast；11-13 真机确认逐层返回与退出提示 |
 | 数据安全：数据库加密 | 🟡 已实现，待真机验证 | `StoreConfig.encrypt:true` + `SecurityLevel.S4`；老库走 `rekeyEx()` 原地加密不丢数据，失败降级保可用；见 3.16 |
-| 应用锁（指纹 / 面容） | 🟡 已实现，待真机验证 | 系统 `userAuth` 原生认证 + 独立 LockPage 吞返回键；回后台/冷启动重新锁；开关在 GrowthView 底部；见 3.16 |
+| 应用锁（指纹 / 面容） | 🟡 已修卡死，待复验解锁 | 系统 `userAuth` 原生认证 + 独立 LockPage 吞返回键；12-03 修复静态 router.back 卡死 + 一次性迁移解锁，见 3.17；重新开启后指纹/面容解锁待复验 |
 | 真实页面栈与系统转场 | ✅ 已做并真机确认（router） | 3 个 `@Entry` 页面 + `main_pages.json`；`UIContext.getRouter()` push / back |
 | 前后台 / 页面生命周期 | 🟡 部分 | `EntryAbility` 有 onForeground/onBackground、onCreate 预热 DB；三个页面 `onPageShow` 挂 UIContext，Index 回来刷新数据 |
 | 本地持久化 | ✅ | RelationalStore + Preferences，断网可用 |
@@ -304,7 +316,7 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 | 状态栏 / 安全区 / 沉浸式 | 🟡 已做（组件级背景沉浸），待真机验证 | 4 个页面根 `.background(C.paper)` + EntryAbility 窗口底色 / 状态栏墨色图标，见 3.9 |
 | 通知提醒 | 🟡 已实现（每晚回顾 + 业务提醒 + 点击直达录入），待真机验证 | `Reminder.ets`：每晚 20:30 代理提醒 + 今日页开关；`BizReminder.ets`：待办汇总 / 习惯每日 / 日程一次性；`NotifyLaunch.ets` 点通知直达对应录入弹层，见 3.4；真机前需 AGC 开通能力 |
 | 桌面图标 / 启动窗口 | ✅ 已做，真机已确认 | 分层图标两层 1024² + `startIcon` 152²，纸墨风三方案可切换；11-13 用户确认桌面图标已变成简牍方案，见 3.5 |
-| 电子书正文 | 🟡 已实现（Reader Kit），待真机验证 | picker 导入本地书→bookParser 解析入库→ReadPageComponent 渲染正文→pageShow 回写进度。见 3.14 |
+| 电子书正文 | 🟡 黑屏/设置菜单已修，待复验 | picker 导入本地书→解析入库→ReadPageComponent 渲染→进度回写；12-03 加 releaseBook 修二次进入黑屏 + 字号/夜间设置面板，见 3.17。真机导入能看正文，修复项待复验 |
 | 云备份与导出 | 🟡 已实现导出，待真机验证 | 系统云备份走 `EntryBackupAbility` 骨架（框架自动备份沙箱，空实现即可）；主动导出走 `common/DataExport.ets`（月度小结 txt + 全量 JSON），入口在 GrowthView。见 3.15 |
 | 微光 · 随手记与回顾 | 🟡 真机已能运行，补标待复验 | `growth` 表 + 今日页一步录入 + 独立回顾页 + 搜索接入；11-16 用户真机确认 DB v2 迁移、页面跳转、录入都正常，仅回顾页补标无反应（ForEach key，见 3.7，已修未复验）。设计取舍见 3.6 |
 | 桌面服务卡片 / 图标快捷方式 | 🟡 已实现，待真机验证 | 「简忆·今日」2*2 卡片显示今日待办三条 + 剩余件数，点卡片直达待办录入；图标长按「记一笔 / 加待办」直达录入。见 3.13 |

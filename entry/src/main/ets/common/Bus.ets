@@ -102,6 +102,15 @@ export function closeGrowth(): void {
   popPage();
 }
 
+/** 设置页：独立页面压栈，系统返回键逐层 pop 回主页 */
+export function openSettings(): void {
+  pushPage('pages/SettingsPage');
+}
+
+export function closeSettings(): void {
+  popPage();
+}
+
 /** sheet 类型：more / quote / task / think / mood / habit / event；空串表示关闭。新建入口，先清编辑目标 */
 export function openSheet(type: string): void {
   AppStorage.setOrCreate<string>(EDIT_KEY, '');

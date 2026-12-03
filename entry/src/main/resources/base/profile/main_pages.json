@@ -5,6 +5,7 @@
     "pages/SubPage",
     "pages/GrowthPage",
     "pages/ReaderPage",
-    "pages/LockPage"
+    "pages/LockPage",
+    "pages/SettingsPage"
   ]
 }

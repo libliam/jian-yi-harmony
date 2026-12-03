@@ -22,6 +22,12 @@ export const EDIT_KEY: string = 'uiEditId';
 export const SUB_KEY: string = 'uiSub';
 export const QUOTE_KEY: string = 'uiQuoteId';
 export const PLAN_DATE_KEY: string = 'uiPlanDate';
+/**
+ * 从摘录跳回原文的锚点，值为 "bookId|chapter|paraIndex"。
+ * 拼成字符串而不是塞对象：AppStorage 存对象要额外处理序列化，
+ * 三个短值一条字符串最省事，阅读页读完即清。
+ */
+export const EXCERPT_JUMP_KEY: string = 'uiExcerptJump';
 
 /**
  * 页面栈入口。
@@ -65,6 +71,7 @@ export function ensureUiState(): void {
   AppStorage.setOrCreate<string>(SUB_KEY, '');
   AppStorage.setOrCreate<string>(QUOTE_KEY, '');
   AppStorage.setOrCreate<string>(PLAN_DATE_KEY, '');
+  AppStorage.setOrCreate<string>(EXCERPT_JUMP_KEY, '');
 }
 
 export function bumpRevision(): void {
@@ -153,6 +160,20 @@ export function openReaderPage(): void {
 export function openQuote(id: string): void {
   AppStorage.setOrCreate<string>(QUOTE_KEY, id);
   openSub('quote');
+}
+
+/**
+ * 从摘录跳回原文：先写锚点再压页面栈。
+ * chapter / paraIndex 由摘录带出来，阅读页据此把书打开在那一段上。
+ */
+export function openExcerptSource(bookId: string, chapter: number, paraIndex: number): void {
+  AppStorage.setOrCreate<string>(EXCERPT_JUMP_KEY, `${bookId}|${chapter}|${paraIndex}`);
+  pushPage('pages/ReaderPage');
+}
+
+/** 阅读页读完锚点就清掉，避免下次正常打开书还跳回旧摘录位置 */
+export function clearExcerptJump(): void {
+  AppStorage.setOrCreate<string>(EXCERPT_JUMP_KEY, '');
 }
 
 /** 计划页选中的日期；新增日程要落到这一天，而不是永远落到今天 */

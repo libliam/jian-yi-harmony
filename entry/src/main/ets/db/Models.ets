@@ -165,3 +165,21 @@ export interface BookRow extends BaseRow {
   percent: number;
   addedAt: number;
 }
+
+/**
+ * 阅读摘录：选中原文 + 自己写的话，同一条记录。
+ *
+ * chapter / paraIndex 是「回原文」的锚点：章节书脊下标 + 章内段落序号。
+ * 不用字符偏移，因为段落序号在字号、行距变化后仍然指向同一段。
+ * bookTitle 冗余存一份，书被删了摘录仍能显示出处。
+ */
+export interface ExcerptRow extends BaseRow {
+  bookId: string;
+  bookTitle: string;
+  chapter: number;
+  paraIndex: number;
+  /** 选中的原文 */
+  quoteText: string;
+  /** 感悟；null 表示只摘录没写想法 */
+  note: string | null;
+}

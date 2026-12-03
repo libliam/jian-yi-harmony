@@ -19,6 +19,35 @@ interface PopupVisibleState {
   isVisible: boolean;
 }
 
+/**
+ * 分段按钮与统计块必须按引用传参（对象字面量）。
+ * @Builder 按值传参时，参数在首次渲染就被捕获，数字永远停在挂载时的 0，
+ * 后面的 load() 把数据拉回来了也刷不动。见 AGENTS.md 3.10 / 3.19。
+ */
+interface SegItem {
+  label: string;
+  count: number;
+  key: string;
+}
+
+interface StatItem {
+  value: string;
+  label: string;
+}
+
+/** 组标题也按引用传参：切换分段时「今天 / 长期 · 有空再做」才会跟着变 */
+interface LabelItem {
+  text: string;
+}
+
+/** 分段顺序，左右滑动按这个顺序走 */
+const PANE_ORDER: string[] = ['today', 'later', 'think'];
+/** 横向滑动超过这个距离才翻页，避免手一抖就换段 */
+const SWIPE_MIN: number = 56;
+/** 勾选圈的直径与热区边长：热区明显大于视觉尺寸，单手握持也好按 */
+const DOT_SIZE: number = 22;
+const DOT_HIT: number = 44;
+
 @Component
 export struct TodoView {
   @StorageLink('dbRevision') @Watch('onRev') revision: number = 0;
@@ -32,6 +61,9 @@ export struct TodoView {
   @State todoMenuShown: boolean = false;
   @State menuX: number = 0;
   @State menuY: number = 0;
+  /** 翻页时内容沿滑动方向轻推一下再回弹，切换有方向感 */
+  @State paneOffset: number = 0;
+  private listScroller: Scroller = new Scroller();
 
   async aboutToAppear(): Promise<void> {
     await this.load();
@@ -39,6 +71,39 @@ export struct TodoView {
 
   onRev(): void {
     this.load();
+  }
+
+  /** 切分段：点标签和左右滑动都走这里，统一把列表滚回顶部 */
+  private goPane(key: string): void {
+    if (key === this.pane) {
+      return;
+    }
+    setTodoPane(key);
+    this.resetScroll();
+  }
+
+  /** step = 1 往后一段，-1 往前一段；到头就不动，不循环 */
+  private swipePane(step: number): void {
+    const cur: number = PANE_ORDER.indexOf(this.pane);
+    const next: number = (cur < 0 ? 0 : cur) + step;
+    if (next < 0 || next >= PANE_ORDER.length) {
+      return;
+    }
+    // 先按方向轻推，再在动画里归位；即便首帧被合并，也只是少了这点位移，不影响切换
+    this.paneOffset = step > 0 ? 26 : -26;
+    this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, () => {
+      this.paneOffset = 0;
+    });
+    setTodoPane(PANE_ORDER[next]);
+    this.resetScroll();
+  }
+
+  private resetScroll(): void {
+    try {
+      this.listScroller.scrollEdge(Edge.Top);
+    } catch (err) {
+      // 列表还没挂上时调用会抛，忽略即可
+    }
   }
 
   private async load(): Promise<void> {
@@ -51,6 +116,11 @@ export struct TodoView {
 
   private visibleTodos(): TodoRow[] {
     return this.pane === 'later' ? this.laterList : this.todayList;
+  }
+
+  /** 三个统计块跟着分段走；之前写死 todayStat，看「长期」时数字永远停在今日的 0 */
+  private curStat(): TodoStat {
+    return this.pane === 'later' ? this.laterStat : this.todayStat;
   }
 
   private async toggle(item: TodoRow): Promise<void> {
@@ -75,9 +145,9 @@ export struct TodoView {
 
       // 分段
       Row() {
-        this.segButton('今日', this.todayStat.total, 'today')
-        this.segButton('长期', this.laterStat.total, 'later')
-        this.segButton('待思', this.thoughts.length, 'think')
+        this.segButton({ label: '今日', count: this.todayStat.total, key: 'today' })
+        this.segButton({ label: '长期', count: this.laterStat.total, key: 'later' })
+        this.segButton({ label: '待思', count: this.thoughts.length, key: 'think' })
       }
       .width('100%')
       .padding(3)
@@ -85,7 +155,7 @@ export struct TodoView {
       .backgroundColor(C.paper2)
       .margin({ bottom: 8 })
 
-      Scroll() {
+      Scroll(this.listScroller) {
         Column() {
           if (this.pane === 'think') {
             this.thinkPane()
@@ -95,10 +165,22 @@ export struct TodoView {
         }
         .width('100%')
         .padding({ bottom: S.contentBottom })
+        .translate({ x: this.paneOffset })
       }
       .width('100%')
       .layoutWeight(1)
       .scrollBar(BarState.Off)
+      // 左右滑动切换分段（今日 → 长期 → 待思）。只认横向，竖向滚动不受影响
+      .gesture(
+        PanGesture({ direction: PanDirection.Horizontal, distance: 14 })
+          .onActionEnd((event: GestureEvent) => {
+            if (event.offsetX <= -SWIPE_MIN) {
+              this.swipePane(1);
+            } else if (event.offsetX >= SWIPE_MIN) {
+              this.swipePane(-1);
+            }
+          })
+      )
     }
     .width('100%')
     .height('100%')
@@ -106,31 +188,31 @@ export struct TodoView {
   }
 
   @Builder
-  segButton(label: string, count: number, key: string) {
-    Text(`${label} ${count}`)
+  segButton(item: SegItem) {
+    Text(`${item.label} ${item.count}`)
       .fontSize(11.5)
-      .fontColor(this.pane === key ? C.ink : C.ink3)
-      .fontWeight(this.pane === key ? FontWeight.Bold : FontWeight.Normal)
+      .fontColor(this.pane === item.key ? C.ink : C.ink3)
+      .fontWeight(this.pane === item.key ? FontWeight.Bold : FontWeight.Normal)
       .textAlign(TextAlign.Center)
       .layoutWeight(1)
       .padding({ top: 8, bottom: 8 })
       .borderRadius(8)
-      .backgroundColor(this.pane === key ? C.paper : C.paper2)
-      .onClick(() => setTodoPane(key))
+      .backgroundColor(this.pane === item.key ? C.paper : C.paper2)
+      .onClick(() => this.goPane(item.key))
   }
 
   @Builder
   todoPane() {
     // 统计数字查询时现算，不落库（项目规则 3）
     Row() {
-      this.statBox(`${this.todayStat.total}`, '本段待办')
-      this.statBox(`${this.todayStat.done}`, '已完成')
-      this.statBox(`${this.todayStat.overdue}`, '已顺延')
+      this.statBox({ value: `${this.curStat().total}`, label: '本段待办' })
+      this.statBox({ value: `${this.curStat().done}`, label: '已完成' })
+      this.statBox({ value: `${this.curStat().overdue}`, label: '已顺延' })
     }
     .width('100%')
     .padding({ top: 2, bottom: 20 })
 
-    this.groupLabel(this.pane === 'today' ? '今天' : '长期 · 有空再做')
+    this.groupLabel({ text: this.pane === 'today' ? '今天' : '长期 · 有空再做' })
 
     if (this.visibleTodos().length === 0) {
       EmptyState({
@@ -142,7 +224,9 @@ export struct TodoView {
     } else {
       ForEach(this.visibleTodos(), (item: TodoRow) => {
         this.taskRow(item)
-      }, (item: TodoRow) => item.id)
+        // key 必须带上渲染用到的字段：done 一变 key 就变，行才会重画。
+        // 只写 item.id 时勾选了也「没反应」，切 tab 才看到已完成（AGENTS.md 3.7）
+      }, (item: TodoRow) => `${item.id}|${item.done}|${item.title}|${item.priority}|${item.dueAt}`)
     }
 
     Button(`＋　${this.pane === 'today' ? '加一件今天要做的事' : '往长期清单里加一件'}`)
@@ -159,7 +243,7 @@ export struct TodoView {
 
   @Builder
   thinkPane() {
-    this.groupLabel('待思 · 想到了先放着')
+    this.groupLabel({ text: '待思 · 想到了先放着' })
 
     if (this.thoughts.length === 0) {
       EmptyState({
@@ -197,7 +281,8 @@ export struct TodoView {
         .border({ width: { bottom: 1 }, color: C.ruleSoft })
         .alignItems(VerticalAlign.Top)
         .onClick(() => this.think(item.id))
-      }, (item: ThoughtRow) => item.id)
+      // 「已想 N 次」会在本页被点出来，key 得带上 thinkCount 才会刷新
+      }, (item: ThoughtRow) => `${item.id}|${item.thinkCount}|${item.content}`)
     }
 
     Button('＋　存一个想法')
@@ -217,16 +302,23 @@ export struct TodoView {
     Row() {
       Row() {
         if (item.done === 1) {
-          Text('✓').fontSize(11).fontColor(C.paper)
+          Text('✓').fontSize(12).fontColor(C.paper)
         }
       }
-      .width(19)
-      .height(19)
-      .borderRadius(10)
+      .width(DOT_SIZE)
+      .height(DOT_SIZE)
+      .borderRadius(DOT_SIZE / 2)
       .border({ width: 1.4, color: item.done === 1 ? C.sage : C.ink3 })
       .backgroundColor(item.done === 1 ? C.sage : C.paper)
       .justifyContent(FlexAlign.Center)
-      .margin({ top: 1, right: 13 })
+      .margin({ top: 0, right: 12 })
+      // 视觉上仍是小圆圈，热区放大到 44×44：单手握持时不用瞄准，也不会吃掉右边的标题
+      .responseRegion({
+        x: -(DOT_HIT - DOT_SIZE) / 2 - 4,
+        y: -(DOT_HIT - DOT_SIZE) / 2,
+        width: DOT_HIT,
+        height: DOT_HIT
+      })
       .onClick(() => this.toggle(item))
 
       Column() {
@@ -373,14 +465,14 @@ export struct TodoView {
   }
 
   @Builder
-  statBox(value: string, label: string) {
+  statBox(item: StatItem) {
     Column() {
-      Text(value)
+      Text(item.value)
         .fontFamily(SERIF)
         .fontSize(21)
         .fontWeight(FontWeight.Bold)
         .fontColor(C.ink)
-      Text(label)
+      Text(item.label)
         .fontSize(11)
         .fontColor(C.ink3)
         .margin({ top: 3 })
@@ -390,9 +482,9 @@ export struct TodoView {
   }
 
   @Builder
-  groupLabel(text: string) {
+  groupLabel(item: LabelItem) {
     Row() {
-      Text(text)
+      Text(item.text)
         .fontSize(10.5)
         .fontColor(C.ink3)
         .letterSpacing(2)

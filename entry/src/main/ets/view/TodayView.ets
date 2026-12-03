@@ -16,7 +16,7 @@ import {
   DayCell, today, todayBig, monthLabel, weekdayLabel, yearLabel,
   lastSevenDays, formatTime, dueLabel, isOverdue
 } from '../common/DateUtil';
-import { SearchButton } from './Parts';
+import { SearchButton, SettingsButton } from './Parts';
 import { GrowthCard } from './GrowthCard';
 
 interface HabitBrief {
@@ -129,6 +129,7 @@ export struct TodayView {
           .margin({ left: 12 })
 
           Blank()
+          SettingsButton()
           SearchButton()
         }
         .width('100%')
@@ -248,7 +249,7 @@ export struct TodayView {
               .width('100%')
               .padding({ bottom: 20 })
               .alignItems(VerticalAlign.Top)
-            }, (e: EventRow) => e.id)
+            }, (e: EventRow) => `${e.id}|${e.title}|${e.startAt}|${e.endAt}`)
           }
           .width('100%')
           .padding({ left: 18 })
@@ -310,7 +311,8 @@ export struct TodayView {
           .width('100%')
           .padding({ top: 9, bottom: 9 })
           .border({ width: { top: 1 }, color: C.ruleSoft })
-        }, (item: TodoRow) => item.id)
+          // key 带上渲染字段，勾完 / 改期后首页摘要才会跟着变（AGENTS.md 3.7）
+        }, (item: TodoRow) => `${item.id}|${item.done}|${item.title}|${item.priority}|${item.dueAt}`)
       }
     }
     .width('100%')
@@ -377,7 +379,7 @@ export struct TodayView {
           .padding({ top: 11, bottom: 11 })
           .border({ width: { top: 1 }, color: C.ruleSoft })
           .onClick(() => openSub('habits'))
-        }, (h: HabitBrief) => h.id)
+        }, (h: HabitBrief) => `${h.id}|${h.done}|${h.streak}|${h.dots.join(',')}`)
       }
     }
     .width('100%')

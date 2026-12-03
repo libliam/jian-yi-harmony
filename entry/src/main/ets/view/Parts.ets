@@ -5,7 +5,7 @@
  * 直接打开录入弹层的按钮，不允许只写「暂无数据」。
  */
 
-import { openSearch, openSheet } from '../common/Bus';
+import { openSearch, openSheet, openSettings } from '../common/Bus';
 import { C, S, SERIF } from '../common/Theme';
 
 @Component
@@ -23,6 +23,24 @@ export struct SearchButton {
     .border({ width: 1, color: C.rule })
     .justifyContent(FlexAlign.Center)
     .onClick(() => openSearch())
+  }
+}
+
+@Component
+export struct SettingsButton {
+  build() {
+    Row() {
+      Text('⚙')
+        .fontSize(15)
+        .fontColor(C.ink2)
+    }
+    .width(34)
+    .height(34)
+    .borderRadius(17)
+    .border({ width: 1, color: C.rule })
+    .justifyContent(FlexAlign.Center)
+    .margin({ right: 8 })
+    .onClick(() => openSettings())
   }
 }
 
@@ -56,6 +74,7 @@ export struct PageHead {
           .fontColor(C.ink3)
           .margin({ right: 10 })
       }
+      SettingsButton()
       SearchButton()
     }
     .width('100%')

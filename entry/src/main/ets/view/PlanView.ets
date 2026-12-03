@@ -18,6 +18,12 @@ interface PopupVisibleState {
   isVisible: boolean;
 }
 
+/** 时间块的入参：按引用传，选中日期变了「进行中」高亮才会跟着变（AGENTS.md 3.10） */
+interface SlotItem {
+  e: EventRow;
+  focus: boolean;
+}
+
 @Component
 export struct PlanView {
   @StorageLink('dbRevision') @Watch('onRev') revision: number = 0;
@@ -205,8 +211,10 @@ export struct PlanView {
             .padding({ top: 36, bottom: 30 })
           } else {
             ForEach(this.events, (e: EventRow, index: number) => {
-              this.slot(e, index === 0 && this.selected === today())
-            }, (e: EventRow) => e.id)
+              // focus 走对象传参：按值传时「进行中」高亮不会随选中日期切换（AGENTS.md 3.10）
+              this.slot({ e: e, focus: index === 0 && this.selected === today() })
+              // key 带上会变的字段，改完时间 / 标题列表才会立刻重画（AGENTS.md 3.7）
+            }, (e: EventRow) => `${e.id}|${e.title}|${e.startAt}|${e.endAt}`)
           }
 
           // 一点建议：本地规则生成，不联网、不上传
@@ -264,9 +272,9 @@ export struct PlanView {
   }
 
   @Builder
-  slot(e: EventRow, focus: boolean) {
+  slot(item: SlotItem) {
     Row() {
-      Text(formatTime(e.startAt))
+      Text(formatTime(item.e.startAt))
         .fontSize(11)
         .fontColor(C.ink3)
         .width(46)
@@ -277,8 +285,8 @@ export struct PlanView {
           .width(7)
           .height(7)
           .borderRadius(4)
-          .backgroundColor(focus ? C.cinnabar : C.paper)
-          .border({ width: 1, color: focus ? C.cinnabar : C.ink3 })
+          .backgroundColor(item.focus ? C.cinnabar : C.paper)
+          .border({ width: 1, color: item.focus ? C.cinnabar : C.ink3 })
           .margin({ top: 18 })
         Row()
           .width(1)
@@ -289,15 +297,15 @@ export struct PlanView {
       .alignItems(HorizontalAlign.Center)
 
       Column() {
-        Text(e.title)
+        Text(item.e.title)
           .fontSize(13)
           .fontWeight(FontWeight.Bold)
-          .fontColor(focus ? C.darkText : C.ink)
-        Text(this.slotTimeText(e))
+          .fontColor(item.focus ? C.darkText : C.ink)
+        Text(this.slotTimeText(item.e))
           .fontSize(10.5)
-          .fontColor(focus ? C.darkSub : C.ink3)
+          .fontColor(item.focus ? C.darkSub : C.ink3)
           .margin({ top: 5 })
-        if (focus) {
+        if (item.focus) {
           Text('进行中')
             .fontSize(9.5)
             .fontColor('#D9B9A6')
@@ -308,7 +316,7 @@ export struct PlanView {
       .alignItems(HorizontalAlign.Start)
       .padding({ left: 15, right: 15, top: 13, bottom: 13 })
       .borderRadius(S.smallRadius)
-      .backgroundColor(focus ? C.dark : C.paper2)
+      .backgroundColor(item.focus ? C.dark : C.paper2)
       .margin({ left: 14, bottom: 12 })
     }
     .width('100%')
@@ -316,7 +324,7 @@ export struct PlanView {
     // 长按记下行与手指坐标，气泡贴在手指处（AGENTS.md 3.11）
     .gesture(LongPressGesture()
       .onAction((event: GestureEvent) => {
-        this.menuEvent = e;
+        this.menuEvent = item.e;
         if (event.fingerList.length > 0) {
           this.menuX = event.fingerList[0].localX;
           this.menuY = event.fingerList[0].localY;
@@ -324,7 +332,7 @@ export struct PlanView {
         this.slotMenuShown = true;
       }))
     .bindPopup(
-      this.slotMenuShown && this.menuEvent !== null && this.menuEvent.id === e.id,
+      this.slotMenuShown && this.menuEvent !== null && this.menuEvent.id === item.e.id,
       {
         builder: this.slotMenu,
         placement: Placement.TopLeft,

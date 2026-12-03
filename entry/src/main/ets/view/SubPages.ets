@@ -31,6 +31,16 @@ interface PopupVisibleState {
   isVisible: boolean;
 }
 
+/** 统计块按引用传参，否则数字停在首次渲染（@Builder 按值传参不刷新，AGENTS.md 3.10） */
+interface StatItem {
+  value: string;
+  label: string;
+}
+
+/** 勾选圈：视觉直径与热区边长分开，热区约 44 才好按（同 TodoView） */
+const DOT_SIZE: number = 22;
+const DOT_HIT: number = 44;
+
 @Component
 export struct SubPages {
   @StorageLink('uiSub') @Watch('onSubChange') subPage: string = '';
@@ -366,9 +376,9 @@ export struct SubPages {
   @Builder
   habitPage() {
     Row() {
-      this.statBox(`${this.doneCount()}/${this.habits.length}`, '今日完成')
-      this.statBox(`${this.longestStreak()}`, '最长连续')
-      this.statBox(this.weekRate(), '本周达成')
+      this.statBox({ value: `${this.doneCount()}/${this.habits.length}`, label: '今日完成' })
+      this.statBox({ value: `${this.longestStreak()}`, label: '最长连续' })
+      this.statBox({ value: this.weekRate(), label: '本周达成' })
     }
     .width('100%')
     .padding({ bottom: 4 })
@@ -380,16 +390,23 @@ export struct SubPages {
         Row() {
           Row() {
             if (h.done) {
-              Text('✓').fontSize(11).fontColor(C.paper)
+              Text('✓').fontSize(12).fontColor(C.paper)
             }
           }
-          .width(19)
-          .height(19)
-          .borderRadius(10)
+          .width(DOT_SIZE)
+          .height(DOT_SIZE)
+          .borderRadius(DOT_SIZE / 2)
           .border({ width: 1.4, color: h.done ? C.sage : C.ink3 })
           .backgroundColor(h.done ? C.sage : C.paper)
           .justifyContent(FlexAlign.Center)
-          .margin({ right: 13 })
+          .margin({ right: 12 })
+          // 热区放大到 44×44，视觉仍是小圆圈，不至于按歪
+          .responseRegion({
+            x: -(DOT_HIT - DOT_SIZE) / 2 - 4,
+            y: -(DOT_HIT - DOT_SIZE) / 2,
+            width: DOT_HIT,
+            height: DOT_HIT
+          })
           .onClick(() => this.toggleCheck(h))
 
           Column() {
@@ -718,14 +735,14 @@ export struct SubPages {
   }
 
   @Builder
-  statBox(value: string, label: string) {
+  statBox(item: StatItem) {
     Column() {
-      Text(value)
+      Text(item.value)
         .fontFamily(SERIF)
         .fontSize(21)
         .fontWeight(FontWeight.Bold)
         .fontColor(C.ink)
-      Text(label)
+      Text(item.label)
         .fontSize(11)
         .fontColor(C.ink3)
         .margin({ top: 3 })

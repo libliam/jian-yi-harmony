@@ -261,7 +261,8 @@ export struct ReaderView {
                 .margin({ bottom: 14 })
                 .alignItems(VerticalAlign.Top)
                 .onClick(() => this.openBook(b))
-              }, (b: BookRow) => b.id)
+              // key 带上进度：读完几页回到书架，进度条才会动（AGENTS.md 3.7）
+              }, (b: BookRow) => `${b.id}|${b.title}|${b.author}|${b.percent}|${b.lastChapter}`)
             }
             .width('100%')
           }

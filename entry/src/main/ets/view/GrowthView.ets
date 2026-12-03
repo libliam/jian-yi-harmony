@@ -38,6 +38,12 @@ interface GrowthDayGroup {
   viewKey: string;
 }
 
+/** 顶部三个统计块：按引用传参，否则数字停在首次渲染的 0（AGENTS.md 3.10） */
+interface MetricItem {
+  label: string;
+  value: string;
+}
+
 function emptySummary(): GrowthSummary {
   return {
     total: 0, monthCount: 0, prevMonthCount: 0, streak: 0,
@@ -238,9 +244,9 @@ export struct GrowthView {
           .alignSelf(ItemAlign.Start)
 
         Row() {
-          this.metric('本月', `${this.summary.monthCount}`)
-          this.metric('连续', `${this.summary.streak}`)
-          this.metric('累计', `${this.summary.total}`)
+          this.metric({ label: '本月', value: `${this.summary.monthCount}` })
+          this.metric({ label: '连续', value: `${this.summary.streak}` })
+          this.metric({ label: '累计', value: `${this.summary.total}` })
         }
         .width('100%')
 
@@ -522,12 +528,12 @@ export struct GrowthView {
   }
 
   @Builder
-  metric(label: string, value: string) {
+  metric(item: MetricItem) {
     Column() {
-      Text(label)
+      Text(item.label)
         .fontSize(10.5)
         .fontColor(C.ink3)
-      Text(value)
+      Text(item.value)
         .fontFamily(SERIF)
         .fontSize(24)
         .fontColor(C.ink)

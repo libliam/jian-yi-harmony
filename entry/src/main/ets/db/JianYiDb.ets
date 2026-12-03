@@ -19,7 +19,7 @@ const META_PREF: string = 'jianyi_meta';
 const ENC_FLAG_KEY: string = 'db_encrypted_v1';
 
 /** 每次改表结构，版本号 +1，并在 migrate() 里追加一段；禁止直接改建表语句 */
-const DB_VERSION: number = 2;
+const DB_VERSION: number = 3;
 
 /**
  * 建表语句
@@ -159,6 +159,34 @@ const DDL_V2: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_growth_alive ON growth(deleted_at)`
 ];
 
+/**
+ * v3：阅读摘录（原文 + 感悟）。
+ *
+ * 单独一张表而不是塞进 entry：摘录天生带有「回原文」的定位信息，
+ * 和语录的标签维度不是一回事，混在一张表里每次查询都要排除一大类。
+ *
+ * - book_title 冗余存一份：书架上的书被删了，摘录仍要能显示出处
+ * - chapter / para_index 是回原文的锚点（章节书脊下标 + 章内段落序号），
+ *   不用字符偏移，因为段落序号在重排后仍然稳定
+ * - quote_text 存选中原文，note 存自己写的话，两者同一条记录（用户定的形态）
+ */
+const DDL_V3: string[] = [
+  `CREATE TABLE IF NOT EXISTS excerpt (
+    id          TEXT PRIMARY KEY,
+    book_id     TEXT NOT NULL,
+    book_title  TEXT NOT NULL,
+    chapter     INTEGER NOT NULL,
+    para_index  INTEGER NOT NULL,
+    quote_text  TEXT NOT NULL,
+    note        TEXT,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    deleted_at  INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_excerpt_book ON excerpt(book_id, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_excerpt_alive ON excerpt(deleted_at)`
+];
+
 /** 全局单例：整个应用只开一个 RdbStore，重复打开会锁库 */
 let store: relationalStore.RdbStore | null = null;
 /**
@@ -282,6 +310,20 @@ async function migrate(s: relationalStore.RdbStore): Promise<void> {
       s.rollBack();
       const e = err as BusinessError;
       throw new Error(`数据库迁移到 v2 失败：${e.message}`);
+    }
+  }
+
+  if (current < 3) {
+    s.beginTransaction();
+    try {
+      for (const sql of DDL_V3) {
+        await s.executeSql(sql);
+      }
+      s.commit();
+    } catch (err) {
+      s.rollBack();
+      const e = err as BusinessError;
+      throw new Error(`数据库迁移到 v3 失败：${e.message}`);
     }
   }
 

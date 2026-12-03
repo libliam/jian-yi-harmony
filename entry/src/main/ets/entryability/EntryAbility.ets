@@ -1,6 +1,6 @@
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { window } from '@kit.ArkUI';
+import { window, KeyboardAvoidMode } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { initDb } from '../db/JianYiDb';
 import { C } from '../common/Theme';
@@ -54,6 +54,10 @@ export default class EntryAbility extends UIAbility {
       win.setWindowSystemBarProperties(barProps).catch((err: BusinessError) => {
         hilog.error(DOMAIN, 'testTag', 'Failed to set system bar props: %{public}s', JSON.stringify(err));
       });
+      // 键盘避让用 RESIZE（默认 OFFSET 会把整页往上顶，底部弹层的按钮被推到键盘后面）。
+      // RESIZE 是页面高度随键盘收缩，弹层贴底就自然落在键盘上方；弹层自己的表单区高度也在
+      // onAreaChange 里跟着缩（见 QuickSheet.measureFormMax）。
+      win.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
     } catch (err) {
       const e = err as BusinessError;
       hilog.error(DOMAIN, 'testTag', 'Failed to setup window: %{public}s', JSON.stringify(e));

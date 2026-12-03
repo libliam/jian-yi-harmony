@@ -6,6 +6,7 @@
  */
 
 import { common } from '@kit.AbilityKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { addEntry } from '../db/EntryRepo';
 import { addTodo, getTodo, updateTodo } from '../db/TodoRepo';
 import { addThought } from '../db/ThoughtRepo';
@@ -19,7 +20,7 @@ import {
   GROWTH_CATEGORIES, GROWTH_UNCATEGORIZED, guessCategory, parseAmount,
   categoryForDb, GrowthAmount
 } from '../common/GrowthTag';
-import { bumpRevision, closeSheet, openSheet } from '../common/Bus';
+import { bumpRevision, closeSheet, openSheet, setTodoPane, TAB_KEY } from '../common/Bus';
 import { C, S, SERIF, MOOD_LABELS } from '../common/Theme';
 import { today, atToday, atDay } from '../common/DateUtil';
 
@@ -28,6 +29,8 @@ const TAG_OPTIONS: string[] = ['哲思', '写作', '生活', '工作'];
 const BUCKET_OPTIONS: string[] = ['今天', '长期'];
 const PRIORITY_OPTIONS: string[] = ['低', '中', '高'];
 const PERIOD_OPTIONS: string[] = ['每天', '每周'];
+/** 时间滚轮高度；长期待办不设截止时间但占同样高度，避免切换时弹层高度突变 */
+const WHEEL_HEIGHT: number = 150;
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : `${n}`;
@@ -67,6 +70,11 @@ export struct QuickSheet {
   @State editLoaded: boolean = true;
   /** 编辑日程时记录原日期；空串 = 新建 */
   @State editEventDate: string = '';
+  /**
+   * 表单区最大高度（vp）。不写死数字：按弹层所在页面高度算，扣掉把手、底部按钮区与内边距，
+   * 保证「保存」按钮永远留在屏幕内，不需要往下滑（滑的时候容易误滚时间滚轮）。
+   */
+  @State formMax: number = 420;
   // TimePicker 滚轮自己管 UI，这里用普通字段存值就够，不触发重渲染
   private taskDueHour: number = 18;
   private taskDueMinute: number = 0;
@@ -80,7 +88,32 @@ export struct QuickSheet {
   }
 
   async aboutToAppear(): Promise<void> {
+    // 弹层每次打开都是新实例，@Watch 不会为初始值触发，所以新建入口在这里补一次 reset，
+    // 否则从「长期」分段进来默认还是「今天」（长期按钮加出来的任务会落到今日）
+    if (this.editId.length === 0) {
+      this.reset();
+    }
     await this.prefillForEdit();
+  }
+
+  /**
+   * 按弹层所在页面的实际高度算表单区上限：扣掉把手、底部按钮条与内边距，
+   * 保证「取消 / 保存」永远留在屏幕内。键盘弹出时页面被 RESIZE 压缩，
+   * 这里收到的高度跟着变小，表单区自然收缩，按钮不会被键盘顶到屏幕外。
+   */
+  private applyViewHeight(height: number): void {
+    hilog.info(0x0000, 'QuickSheet', 'area height = %{public}s', `${height}`);
+    if (height <= 0) {
+      return;
+    }
+    let budget: number = Math.round(height - 120);
+    if (budget < 220) {
+      budget = 220;
+    }
+    if (budget > 520) {
+      budget = 520;
+    }
+    this.formMax = budget;
   }
 
   /** 编辑模式回填：从库里取记录填进表单。取不到（已删）就按新建处理 */
@@ -208,6 +241,8 @@ export struct QuickSheet {
         // 汇总提醒随数据走（最迫近时刻 + 剩余数量）；通知失败不阻断写库，见 BizReminder 头注释
         syncTodoSummaryReminder(getContext(this) as common.Context).catch(() => {
         });
+      } else {
+        this.revealLater();
       }
     } else if (this.sheetType === 'think') {
       await addThought(text);
@@ -251,6 +286,9 @@ export struct QuickSheet {
         b === TodoBucket.Today ? atToday(this.taskDueHour, this.taskDueMinute) : null);
       syncTodoSummaryReminder(context).catch(() => {
       });
+      if (b === TodoBucket.Later) {
+        this.revealLater();
+      }
     } else if (this.sheetType === 'habit') {
       const period: HabitPeriod = this.period === '每周' ? HabitPeriod.Weekly : HabitPeriod.Daily;
       const remindAt: string = `${pad2(this.clockHour)}:${pad2(this.clockMinute)}`;
@@ -277,6 +315,52 @@ export struct QuickSheet {
     return today();
   }
 
+  /**
+   * 存进长期清单后立刻把待办页切到「长期」分段。
+   * 长期任务不在「今日」列表里，弹层一关如果什么变化都看不到，很容易以为没建成；
+   * 不在待办页时补一条提示，告诉用户记到哪儿去了。
+   */
+  private revealLater(): void {
+    setTodoPane('later');
+    const tab: number | undefined = AppStorage.get<number>(TAB_KEY);
+    if (tab === undefined || tab !== 2) {
+      // 静态 promptAction.showToast 已废弃，走 UIContext 上的实例方法；提示失败不影响保存
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: '已放进「长期」清单', duration: 1800 });
+      } catch (err) {
+        // 提示失败就算了，数据已经写进库
+      }
+    }
+  }
+
+  /** 已经写了点东西：点遮罩关闭前要问一声，别让人白写 */
+  private hasDraft(): boolean {
+    return this.content.trim().length > 0 || this.source.trim().length > 0 || this.url.trim().length > 0;
+  }
+
+  private closeFromMask(): void {
+    if (!this.hasDraft()) {
+      closeSheet();
+      return;
+    }
+    this.getUIContext().showAlertDialog({
+      title: '这次还没保存',
+      message: '关掉弹层，写下的内容就没有了。',
+      autoCancel: true,
+      alignment: DialogAlignment.Bottom,
+      primaryButton: {
+        value: '继续写',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '关掉',
+        fontColor: C.cinnabar,
+        action: () => closeSheet()
+      }
+    });
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       // 遮罩
@@ -284,7 +368,7 @@ export struct QuickSheet {
         .width('100%')
         .height('100%')
         .backgroundColor('#661B1917')
-        .onClick(() => closeSheet())
+        .onClick(() => this.closeFromMask())
 
       Column() {
         Row()
@@ -294,7 +378,8 @@ export struct QuickSheet {
           .backgroundColor(C.paper3)
           .margin({ top: 2, bottom: 18 })
 
-        // 表单加了滚轮时间选择后可能比 80% 屏高还高，内容区可滚，保存按钮不再被截断
+        // 表单加了时间滚轮后可能比一屏还高：只有内容区滚动，
+        // 「取消 / 保存」固定在外层，任何表单都不用往下滑才能保存（2026-12-03）
         Scroll() {
           Column() {
             if (this.sheetType === 'more') {
@@ -316,19 +401,57 @@ export struct QuickSheet {
           .width('100%')
         }
         .width('100%')
-        .constraintSize({ maxHeight: 480 })
+        .constraintSize({ maxHeight: this.formMax })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
+
+        // 快速记录（more）只是选类型，没有保存动作，不给按钮
+        if (this.sheetType !== 'more' && this.editLoaded) {
+          this.footerBar()
+        }
       }
       .width('100%')
       .padding({ left: 22, right: 22, bottom: 26 })
       .borderRadius({ topLeft: 24, topRight: 24 })
       .backgroundColor(C.paper)
-      .constraintSize({ maxHeight: '80%' })
     }
     .width('100%')
     .height('100%')
     .zIndex(40)
+    // 页面高度变化（含键盘弹出时的 RESIZE）→ 重算表单区上限
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      this.applyViewHeight(newArea.height as number);
+    })
+  }
+
+  /** 固定底部按钮条：和内容区之间用一条细线分开，滚动时不会和表单糊在一起 */
+  @Builder
+  footerBar() {
+    Row() {
+      Button('取消')
+        .layoutWeight(1)
+        .fontSize(12)
+        .fontColor(C.ink2)
+        .backgroundColor(C.paper)
+        .border({ width: 1, color: C.rule })
+        .borderRadius(S.smallRadius)
+        .padding({ top: 13, bottom: 13 })
+        .onClick(() => closeSheet())
+
+      Button(this.saveLabel())
+        .layoutWeight(1)
+        .fontSize(12)
+        .fontColor(C.paper)
+        .backgroundColor(C.ink)
+        .borderRadius(S.smallRadius)
+        .padding({ top: 13, bottom: 13 })
+        .margin({ left: 10 })
+        .onClick(() => this.save())
+    }
+    .width('100%')
+    .padding({ top: 12 })
+    .margin({ top: 6 })
+    .border({ width: { top: 1 }, color: C.ruleSoft })
   }
 
   @Builder
@@ -415,9 +538,13 @@ export struct QuickSheet {
       this.miniChips({ options: BUCKET_OPTIONS, current: this.bucket, kind: 'bucket' })
       this.fieldLabel('重要程度')
       this.miniChips({ options: PRIORITY_OPTIONS, current: this.priority, kind: 'priority' })
+      // 长期清单不设截止时间，但占住和滚轮一样的地方：
+      // 否则一点「长期」弹层高度就塌一截，看着像弹窗消失了（2026-12-03）
+      this.fieldLabel(this.bucket === '今天' ? '几点前做完' : '截止时间')
       if (this.bucket === '今天') {
-        this.fieldLabel('几点前做完')
         this.timeWheel('task')
+      } else {
+        this.noDeadlineHint()
       }
     }
 
@@ -487,6 +614,9 @@ export struct QuickSheet {
         .backgroundColor(C.paper)
         .border({ width: { bottom: 1 }, color: C.rule })
         .padding({ top: 8, bottom: 10 })
+        // 键盘弹出时底部按钮会被遮住，回车键直接当「保存」用，省得收起键盘再找按钮
+        .enterKeyType(EnterKeyType.Done)
+        .onSubmit(() => this.save())
         .onChange((value: string) => {
           this.content = value;
           this.tip = '';
@@ -537,30 +667,25 @@ export struct QuickSheet {
         .margin({ top: 10 })
         .alignSelf(ItemAlign.Start)
     }
+  }
 
-    Row() {
-      Button('取消')
-        .layoutWeight(1)
-        .fontSize(12)
+  /** 长期待办的占位块：高度和滚轮一致，顺便说明为什么这里没有时间可选 */
+  @Builder
+  noDeadlineHint() {
+    Column() {
+      Text('先放进长期清单，不设截止时间')
+        .fontSize(11)
         .fontColor(C.ink2)
-        .backgroundColor(C.paper)
-        .border({ width: 1, color: C.rule })
-        .borderRadius(S.smallRadius)
-        .padding({ top: 13, bottom: 13 })
-        .onClick(() => closeSheet())
-
-      Button(this.saveLabel())
-        .layoutWeight(1)
-        .fontSize(12)
-        .fontColor(C.paper)
-        .backgroundColor(C.ink)
-        .borderRadius(S.smallRadius)
-        .padding({ top: 13, bottom: 13 })
-        .margin({ left: 10 })
-        .onClick(() => this.save())
+      Text('哪天要做，再把它挪到今天')
+        .fontSize(10)
+        .fontColor(C.ink3)
+        .margin({ top: 5 })
     }
     .width('100%')
-    .margin({ top: 22 })
+    .height(WHEEL_HEIGHT)
+    .justifyContent(FlexAlign.Center)
+    .borderRadius(12)
+    .backgroundColor(C.paper2)
   }
 
   @Builder
@@ -605,7 +730,8 @@ export struct QuickSheet {
       .disappearTextStyle({ color: C.ink3, font: { size: 13 } })
       .textStyle({ color: C.ink2, font: { size: 14 } })
       .selectedTextStyle({ color: C.ink, font: { size: 16, weight: FontWeight.Bold } })
-      .height(180)
+      // 滚轮压到 150：常见的手机屏幕上整个「新建待办」表单能一屏放下，不必滚动
+      .height(WHEEL_HEIGHT)
       .onChange((value: TimePickerResult) => {
         if (target === 'task') {
           this.taskDueHour = value.hour;

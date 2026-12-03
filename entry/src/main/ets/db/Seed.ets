@@ -7,7 +7,8 @@
  */
 
 import { common } from '@kit.AbilityKit';
-import { preferences } from '@kit.ArkData';
+import { preferences, relationalStore } from '@kit.ArkData';
+import { db } from './JianYiDb';
 import { addEntry } from './EntryRepo';
 import { addTodo } from './TodoRepo';
 import { addThought } from './ThoughtRepo';
@@ -19,9 +20,12 @@ import { addGrowth } from './GrowthRepo';
 import { bumpRevision } from '../common/Bus';
 import { EntryType, TodoBucket, Priority, HabitPeriod } from './Models';
 
-const SEED_ENABLED: boolean = true;
+/** 发布/真机验收：示例数据全部关闭，不再往库里灌假数据 */
+const SEED_ENABLED: boolean = false;
 const PREF_NAME: string = 'jianyi_meta';
 const PREF_KEY: string = 'demo_seeded_v1';
+/** 一次性清理标记：老设备上已灌入的示例数据只清一次 */
+const CLEARED_KEY: string = 'demo_cleared_v1';
 /** 微光是后加的模块，用独立标记：老用户只补这一部分，不会重复灌入语录 / 待办 */
 const GROWTH_PREF_KEY: string = 'growth_seeded_v1';
 
@@ -54,6 +58,49 @@ function atDayHour(offset: number, hour: number, minute: number): number {
   d.setDate(d.getDate() + offset);
   d.setHours(hour, minute, 0, 0);
   return d.getTime();
+}
+
+/**
+ * 一次性清掉开发期灌入的示例数据。
+ * 只对「曾经灌过示例（demo_seeded_v1=true）且没清过」的设备生效：
+ * 9 张表全部软删除（保留记录但不再显示），写 demo_cleared_v1 标记，之后不再执行。
+ * 用户此后新建的记录不受影响。
+ */
+export async function clearDemoDataIfNeeded(context: common.Context): Promise<void> {
+  const opts: preferences.Options = { name: PREF_NAME };
+  const pref: preferences.Preferences = await preferences.getPreferences(context, opts);
+  const seeded: boolean = pref.getSync(PREF_KEY, false) === true;
+  const cleared: boolean = pref.getSync(CLEARED_KEY, false) === true;
+  if (!seeded || cleared) {
+    return;
+  }
+
+  // 8 张软删除表；habit_record 没有 deleted_at，单独硬删
+  const tables: string[] = [
+    'entry', 'todo', 'thought', 'habit',
+    'mood', 'event', 'book', 'growth'
+  ];
+  const now: number = Date.now();
+  const row: relationalStore.ValuesBucket = { 'deleted_at': now, 'updated_at': now };
+  const store: relationalStore.RdbStore = db();
+  store.beginTransaction();
+  try {
+    for (const table of tables) {
+      const predicates = new relationalStore.RdbPredicates(table);
+      predicates.isNull('deleted_at');
+      await store.update(row, predicates);
+    }
+    await store.executeSql('DELETE FROM habit_record');
+    store.commit();
+  } catch (err) {
+    store.rollBack();
+    const e = err as Error;
+    throw new Error(`清理示例数据失败：${e.message}`);
+  }
+
+  await pref.put(CLEARED_KEY, true);
+  await pref.flush();
+  bumpRevision();
 }
 
 /** 微光示例：铺满近一个月，让回顾页一打开就有分布、热力与「那时的我」可看 */

@@ -17,15 +17,40 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { userAuth } from '@kit.UserAuthenticationKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+
+const TAG: string = 'JianYiAuth';
 
 const PREF_NAME: string = 'jianyi_meta';
 const LOCK_ENABLED_KEY: string = 'app_lock_enabled';
+/** 一次性修复标记：旧实现认证回调失效导致锁死，升级后先关锁让用户进来 */
+const LOCK_FIX_KEY: string = 'lock_fix_v1';
 
 /** 应用锁是否已开启（Preferences，跨重启） */
 export async function isLockEnabled(context: common.Context): Promise<boolean> {
   const opts: preferences.Options = { name: PREF_NAME };
   const p: preferences.Preferences = await preferences.getPreferences(context, opts);
   return p.getSync(LOCK_ENABLED_KEY, false) === true;
+}
+
+/**
+ * 一次性修复：旧版认证回调写法在真机上失效，用户开了锁后进不去。
+ * 升级首次启动把开关关掉（数据不动），让用户能进来；写标记后不再执行。
+ * 必须在 Index 读锁开关之前调用。
+ */
+export async function repairLegacyLock(context: common.Context): Promise<void> {
+  const opts: preferences.Options = { name: PREF_NAME };
+  const p: preferences.Preferences = await preferences.getPreferences(context, opts);
+  if (p.getSync(LOCK_FIX_KEY, false) === true) {
+    return;
+  }
+  if (p.getSync(LOCK_ENABLED_KEY, false) === true) {
+    await p.put(LOCK_ENABLED_KEY, false);
+    await p.flush();
+    hilog.info(0x0000, TAG, 'legacy lock disabled for upgrade');
+  }
+  await p.put(LOCK_FIX_KEY, true);
+  await p.flush();
 }
 
 /** 开启 / 关闭应用锁。关闭时顺带解锁，避免下次进来卡在锁屏 */
@@ -99,18 +124,24 @@ export function authenticate(
     };
     const widgetParam: userAuth.WidgetParam = { title: '简忆 · 解锁' };
     instance = userAuth.getUserAuthInstance(authParam, widgetParam);
-    instance.on('result', {
+    // SDK 10+ 的 on('result') 要的是 IAuthCallback：{ onResult(result) }，写法本身正确。
+    // 真机曾出现「认证面板弹出但点解锁无反应」——用日志区分是回调没来还是成功分支没走。
+    const callback: userAuth.IAuthCallback = {
       onResult(result: userAuth.UserAuthResult): void {
+        hilog.info(0x0000, TAG, 'onResult code=%{public}d', result.result);
         if (result.result === userAuth.UserAuthResultCode.SUCCESS) {
           onSuccess();
         } else {
           onFail(result.result);
         }
       }
-    });
+    };
+    instance.on('result', callback);
     instance.start();
+    hilog.info(0x0000, TAG, 'auth started');
   } catch (err) {
     const e = err as BusinessError;
+    hilog.error(0x0000, TAG, 'auth error code=%{public}d', e.code);
     onFail(e.code);
   }
 }

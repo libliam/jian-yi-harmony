@@ -9,8 +9,8 @@
  * 纸墨风格，色值从 Theme 取（项目规则 5）。
  */
 
-import { router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { authenticate, unlock } from '../common/AppLock';
 import { onLockGone, onLockShown } from '../common/Bus';
 import { C, S, SERIF } from '../common/Theme';
@@ -43,8 +43,11 @@ struct LockPage {
     authenticate(
       ctx,
       () => {
+        // 静态 router.back() 自 API 18 起废弃，真机不生效；走 UIContext 页面栈。
+        // 先 unlock 再 pop，避免 Index.onPageShow 看到 isLocked 又压回来。
+        hilog.info(0x0000, 'JianYiAuth', 'unlock success, pop lock page');
         unlock();
-        router.back();
+        this.getUIContext().getRouter().back();
       },
       (code: number) => {
         this.busy = false;

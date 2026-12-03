@@ -282,7 +282,7 @@ export struct TodoView {
       {
         builder: this.rowMenu,
         placement: Placement.TopLeft,
-        offset: { x: this.menuX, y: -this.menuY },
+        offset: { x: Math.min(this.menuX, 220), y: this.menuY },
         popupColor: C.paper,
         backgroundBlurStyle: BlurStyle.NONE,
         enableArrow: false,

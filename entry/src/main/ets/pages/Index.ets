@@ -12,13 +12,13 @@
 import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
 import { initDb } from '../db/JianYiDb';
-import { seedDemoDataIfEmpty, seedGrowthIfEmpty } from '../db/Seed';
+import { clearDemoDataIfNeeded, seedDemoDataIfEmpty, seedGrowthIfEmpty } from '../db/Seed';
 import {
   ensureUiState, attachUiContext, bumpRevision,
   switchTab, openSheet, closeSheet
 } from '../common/Bus';
 import { takeNotifySheet, tabForNotifySheet } from '../common/NotifyLaunch';
-import { isLockEnabled, isLocked, lock } from '../common/AppLock';
+import { isLockEnabled, isLocked, lock, repairLegacyLock } from '../common/AppLock';
 import { openLock } from '../common/Bus';
 import { C, S, SERIF } from '../common/Theme';
 import { TodayView } from '../view/TodayView';
@@ -58,17 +58,28 @@ struct Index {
     const context: common.Context = getContext(this) as common.Context;
     try {
       await initDb(context);
-      // 开发期示例数据，只在首次启动写入；失败不影响主流程
+      // 一次性清掉开发期示例数据（老设备曾灌过），只清一次；失败不影响主流程
+      try {
+        await clearDemoDataIfNeeded(context);
+      } catch (clearErr) {
+        // 清理失败不阻断应用
+      }
+      // 示例数据已全面关闭（Seed.SEED_ENABLED=false），保留调用以兼容开关切换
       try {
         await seedDemoDataIfEmpty(context);
       } catch (seedErr) {
         // 示例数据可有可无，不阻断应用
       }
-      // 微光用独立标记，老用户升级后也能补上示例，不会重复灌入其它表
       try {
         await seedGrowthIfEmpty(context);
       } catch (growthErr) {
         // 同上
+      }
+      // 一次性修复旧版锁死问题：升级后先把旧锁关掉，用户进来后可重新开启
+      try {
+        await repairLegacyLock(context);
+      } catch (fixErr) {
+        // 修复失败不阻断
       }
       // 冷启动应用锁：开关开着就先锁上，onPageShow 会据此压入锁屏页
       try {

@@ -98,14 +98,14 @@
 - **待办是「汇总提醒」不是每条一条**：今日待办默认截止当天 18:00（11-19 起录入弹层可用滚轮自选），按条发会在同一时刻弹一串通知。汇总只发一条（`todo_summary_reminder_id` 单 key）：最迫近的未来 `dueAt` 时刻 + 剩余数量，新增 / 勾选 / 取消勾选后重算，清空自动取消。调用点：`QuickSheet` 存今日待办后、`TodoView.toggle` 勾选后。
 - **习惯是每日 ALARM**（`habit_rem_<habitId>`）：每天 `remindAt` 时刻响；**打卡后当日不会静音**（alarm 型做不到跳过单日，已知取舍）；**每周习惯不发**（表里没有「周几」字段）。
 - **日程是一次性 CALENDAR**（`event_rem_<eventId>`）：`startAt` 时刻响，已过不发。
-- **授权策略**：只在通知**已授权**时静默发布（`isNotificationEnabledSync`），写库路径绝不调 `requestEnableNotification` 弹窗——授权入口仍是今日页「每晚回顾提醒」开关；被拒过就静默跳过。
+- **授权策略**：只在通知**已授权**时静默发布（`isNotificationEnabledSync`），写库路径绝不调 `requestEnableNotification` 弹窗——授权入口是设置页「每晚回顾提醒」开关（12-03 从今日页迁入，见 3.18）；被拒过就静默跳过。
 - reminderId 映射存 Preferences `jianyi_meta`，不动表结构（P1 说的「字段已就绪」即指无需 DB v3）。
 - **删除即取消（2026-11-19 已接）**：三个视图都有长按菜单（编辑 / 删除），删除前 `showAlertDialog` 确认；`TodoView.deleteRow` → `syncTodoSummaryReminder` 重算汇总，`SubPages.deleteHabit` → `cancelHabitReminder`，`PlanView.deleteEvent` → `cancelEventReminder`，均 fire-and-forget + `.catch()`。编辑走 `openEdit(kind, id)`（Bus `EDIT_KEY`），保存后提醒「先取消再重发」（BizReminder 内部处理，改期到过去旧提醒同样被取消）。
 - **点击直达录入（2026-11-23 接入，`common/NotifyLaunch.ets`）**：四类提醒的 `ReminderRequest` 都带 `wantAgent`（`reminderAgentManager.WantAgent` 是 `{ pkgName, abilityName, parameters }` 纯数据对象，**不需要**异步的 `wantAgent.getWantAgent()`），`parameters.sheet` 分别是 task / habit / event / growth。点通知 → 系统拉起 EntryAbility：`onCreate`（冷启动）/ `onNewWant`（热启动）用 `sheetFromWant` 解析白名单 → `stashNotifySheet` 写 AppStorage `uiNotifySheet` → Index 的 `@StorageLink('uiNotifySheet') @Watch('onNotify')`（前台热启动）或 `aboutToAppear` 就绪后（冷启动）调 `consumeNotify()` → `takeNotifySheet` 取走并清空 → `switchTab(tabForNotifySheet)` + `openSheet`。**每次提醒发布都会重设 wantAgent**，所以 reminderId 重发后点击目标仍是最新类型。**真机未验**（同样卡 AGC 代理提醒能力）；验证时点通知应直接弹出对应录入弹层，不是只打开 App 首页。
 
 **真机怎么验证（2026-11-13）**：代理提醒由系统到点发出，不在 App 内弹窗，光看界面看不出来。按顺序做：
 
-1. 今日页下滑找到「每晚回顾提醒」卡片，打开开关。**开关能保持打开、且卡片没出现「没能开启」红字 = `publishReminder` 返回了 reminderId**，说明权限 + AGC 能力 + 签名三道全通 —— 这一步已经排除绝大多数问题。
+1. 点主页右上角小齿轮进设置页（12-03 起开关在这里，不再在今日页），找到「每晚回顾提醒」打开开关。**开关能保持打开、且没出现「没能开启」红字 = `publishReminder` 返回了 reminderId**，说明权限 + AGC 能力 + 签名三道全通 —— 这一步已经排除绝大多数问题。
 2. DevEco Studio 的 HiLog 过滤 `Reminder`：正常应无输出；`publish reminder failed: 1700002` = AGC「代理提醒」没开通或 Profile 没重签；`request notification failed` = 用户拒绝过授权，只能去「系统设置 → 应用 → 简忆 → 通知」手动打开。
 3. 想看到通知真的弹出，三选一：等到 20:30；把手机系统时间调到 20:29 等一分多钟（需先关「自动确定时间」）；或临时把 `REVIEW_HOUR` / `REVIEW_MINUTE` 改成当前时刻 +2 分钟，重新编译安装一次，验完改回 `20` / `30`。
 4. 打开开关后**把 App 从后台划掉**，到点仍应收到 —— 这一步才验证「系统代理」而不是 App 自己弹的。
@@ -187,7 +187,7 @@
 - **没有 ShareKit**：标准 SDK 无 `@kit.ShareKit`（那是华为新 Kit，本机没装）。导出走 `picker.DocumentViewPicker.save()` 让用户选保存位置，标准 SDK 可用，与导入用的 viewPicker.select 同一套。
 - **流程**：内容写沙箱 `files/export/xxx` 临时文件 → `save({ newFileNames, fileSuffixChoices })` 拿目标 URI → `fileIo.openSync(两者)` + `copyFileSync(src.fd, dst.fd)`。
 - **月度小结**：`common/DataExport.exportMonthlySummary()` 把 GrowthSummary 排成纯文本（分布/常提到的词/本月原文），挂在 GrowthView 顶部「导出小结」。
-- **全量备份**：`exportAllData()` 用 `db().querySql('SELECT * FROM 表')` 导 9 张表成 JSON（导出是只读场景，在 common 层直接查，不经过 Repo）。挂在 GrowthView 底部「导出全部数据备份」。
+- **全量备份**：`exportAllData()` 用 `db().querySql('SELECT * FROM 表')` 导 9 张表成 JSON（导出是只读场景，在 common 层直接查，不经过 Repo）。入口在设置页「导出全部数据备份」（2026-12-03 从 GrowthView 底部迁入，见 3.18）。
 - **ArkTS 坑**：① `querySql` 返回 `Promise<ResultSet>`，必须 await，queryAll 改成 async；② 对象字面量给 `Record<string, Object[]>` 会报 `arkts-no-untyped-obj-literals`，要定义显式 `interface BackupPayload`；③ `OpenMode` 的截断常量是 `TRUNC`（0o1000），**不是** `TRUNCATE`；④ `ResultSet.getColumnType()` 返回 Promise，同步取值用 `getColumnTypeSync()`。
 - **系统云备份**：`EntryBackupAbility` 骨架本就能工作——系统备份框架自动备份整个应用沙箱（含 jianyi.db 与 WAL，恢复时 SQLite 自动重放），`onBackup/onRestore` 空实现无需强加 checkpoint（RdbStore 没公开该接口）。别为了「有代码」乱改。
 - `hvigorw assembleHap` 已通过；**真机待验**：两个导出入口能拉起保存选择器、文件写对位置、内容完整。
@@ -214,6 +214,16 @@
 - **阅读器二次进入黑屏**：`ReaderPage` 没释放书资源 → `aboutToDisappear()` 里 `controller.off('pageShow')` + `releaseBook()` + `started=false`（release 未 startPlay 时可能抛错，try/catch）。SDK 确认 `setPageConfig(ReaderSetting)` 可运行时改排版：加了字号 ±（12–30）、夜间模式切换，无需重启 startPlay。`book.filePath` 为空时给友好提示，不让 handlerFor 抛异常。
 - **示例数据全清**：`Seed.SEED_ENABLED=false` + `clearDemoDataIfNeeded()`（`demo_cleared_v1` 标记一次性清理）。8 张软删除表写 `deleted_at`；`habit_record` 无 `deleted_at`（硬删表）单独 `DELETE FROM`。坑：`throw err` 触发 arkts-limited-throw，要 `throw new Error(...)`。
 - **hdc 路径 / 安装**：本机 hdc 在 `sdk/default/openharmony/toolchains/hdc.exe`。Git Bash 下 `file send` 把 Windows 绝对路径拼到 cwd 后失败，改用 PowerShell 调 hdc。覆盖安装保留数据：`file send → bm install -p /data/local/tmp/xxx.hap → aa start -b <bundle> -a EntryAbility`。真机确认三标记生效 + 界面停在今日页 + 示例数据清空。
+
+### 3.18 独立设置页（2026-12-03）
+
+用户反馈设置类功能散落不友好，收进独立设置页。主页右上角悬浮小齿轮（全局可达）→ `openSettings()` 压入系统页面栈，系统返回键逐层退回主页。
+
+- **归属**：应用锁、全量备份、每晚提醒三项集中到 `view/SettingsView.ets` + `pages/SettingsPage.ets`（独立 @Entry）；今日页 reminderCard、回顾页底部应用锁/备份 UI 已删。月度「导出小结」留在回顾页顶部（依赖该页统计上下文）。
+- **齿轮实现**：Index 里全屏 `Row` + `Blank` 顶右对齐 + `hitTestBehavior(Transparent)`（不挡下层点击），按钮 `margin { right: S.pad, top: 10 }`。⚙ 特殊字符不进 uitest 无障碍文本树，真机验证只能用坐标点。
+- **设置项复用现成能力**：`AppLock.isLockEnabled/setLockEnabled/hasBiometric`、`DataExport.exportAllData`、`Reminder.isReviewEnabled/enableReview/disableReview`——设置页只做状态展示 + 失败回滚，不重写底层逻辑。
+- **坑**：大段替换 UI 时误重复插入 Refresh 收尾块导致 build 提前闭合，Read 复核括号后删除残留。**教训：大段 Edit 后必须 Read 复核收尾括号结构。**
+- 编译 BUILD SUCCESSFUL；覆盖安装 + 真机点齿轮打开设置页 + 系统返回退回主页，均验证通过。
 
 ### 3.5 应用图标：分层资源与两处引用（2026-11-13）
 
@@ -308,16 +318,17 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 | 系统返回键 / 侧滑返回 | ✅ 已接，行为已真机确认 | 搜索页 / 二级页由系统页面栈自动 pop；`Index.onBackPress` 管录入弹层、回今日、二次退出 Toast；11-13 真机确认逐层返回与退出提示 |
 | 数据安全：数据库加密 | 🟡 已实现，待真机验证 | `StoreConfig.encrypt:true` + `SecurityLevel.S4`；老库走 `rekeyEx()` 原地加密不丢数据，失败降级保可用；见 3.16 |
 | 应用锁（指纹 / 面容） | 🟡 已修卡死，待复验解锁 | 系统 `userAuth` 原生认证 + 独立 LockPage 吞返回键；12-03 修复静态 router.back 卡死 + 一次性迁移解锁，见 3.17；重新开启后指纹/面容解锁待复验 |
-| 真实页面栈与系统转场 | ✅ 已做并真机确认（router） | 3 个 `@Entry` 页面 + `main_pages.json`；`UIContext.getRouter()` push / back |
+| 真实页面栈与系统转场 | ✅ 已做并真机确认（router） | 6 个 `@Entry` 页面（Index / Search / Sub / Growth / Reader / Lock / Settings）+ `main_pages.json`；`UIContext.getRouter()` push / back |
 | 前后台 / 页面生命周期 | 🟡 部分 | `EntryAbility` 有 onForeground/onBackground、onCreate 预热 DB；三个页面 `onPageShow` 挂 UIContext，Index 回来刷新数据 |
 | 本地持久化 | ✅ | RelationalStore + Preferences，断网可用 |
 | 页面数据刷新 | ✅ 全局自动；下拉刷新部分 | 写库 → `bumpRevision()` → 各视图 `@Watch('onRev')` 重拉；回顾页另有原生 `Refresh` 下拉手势，其它页面待推广，见 3.8 |
 | 迁移 Navigation / NavPathStack | ⬜ 待做 | router 体系官方已不推荐；`Navigation` 支持分栏、路由拦截、引用传参 |
 | 状态栏 / 安全区 / 沉浸式 | 🟡 已做（组件级背景沉浸），待真机验证 | 4 个页面根 `.background(C.paper)` + EntryAbility 窗口底色 / 状态栏墨色图标，见 3.9 |
-| 通知提醒 | 🟡 已实现（每晚回顾 + 业务提醒 + 点击直达录入），待真机验证 | `Reminder.ets`：每晚 20:30 代理提醒 + 今日页开关；`BizReminder.ets`：待办汇总 / 习惯每日 / 日程一次性；`NotifyLaunch.ets` 点通知直达对应录入弹层，见 3.4；真机前需 AGC 开通能力 |
+| 通知提醒 | 🟡 已实现（每晚回顾 + 业务提醒 + 点击直达录入），待真机验证 | `Reminder.ets`：每晚 20:30 代理提醒 + 设置页开关（12-03 从今日页迁入，见 3.18）；`BizReminder.ets`：待办汇总 / 习惯每日 / 日程一次性；`NotifyLaunch.ets` 点通知直达对应录入弹层，见 3.4；真机前需 AGC 开通能力 |
 | 桌面图标 / 启动窗口 | ✅ 已做，真机已确认 | 分层图标两层 1024² + `startIcon` 152²，纸墨风三方案可切换；11-13 用户确认桌面图标已变成简牍方案，见 3.5 |
 | 电子书正文 | 🟡 黑屏/设置菜单已修，待复验 | picker 导入本地书→解析入库→ReadPageComponent 渲染→进度回写；12-03 加 releaseBook 修二次进入黑屏 + 字号/夜间设置面板，见 3.17。真机导入能看正文，修复项待复验 |
-| 云备份与导出 | 🟡 已实现导出，待真机验证 | 系统云备份走 `EntryBackupAbility` 骨架（框架自动备份沙箱，空实现即可）；主动导出走 `common/DataExport.ets`（月度小结 txt + 全量 JSON），入口在 GrowthView。见 3.15 |
+| 云备份与导出 | 🟡 已实现导出，待真机验证 | 系统云备份走 `EntryBackupAbility` 骨架（框架自动备份沙箱，空实现即可）；主动导出走 `common/DataExport.ets`（月度小结 txt 在回顾页顶部 + 全量 JSON 在设置页，见 3.15 / 3.18） |
+| 独立设置页 | ✅ 已做并真机确认 | 主页右上角小齿轮 → SettingsPage，收拢应用锁 / 全量备份 / 每晚提醒三项；原散落位置移除。见 3.18 |
 | 微光 · 随手记与回顾 | 🟡 真机已能运行，补标待复验 | `growth` 表 + 今日页一步录入 + 独立回顾页 + 搜索接入；11-16 用户真机确认 DB v2 迁移、页面跳转、录入都正常，仅回顾页补标无反应（ForEach key，见 3.7，已修未复验）。设计取舍见 3.6 |
 | 桌面服务卡片 / 图标快捷方式 | 🟡 已实现，待真机验证 | 「简忆·今日」2*2 卡片显示今日待办三条 + 剩余件数，点卡片直达待办录入；图标长按「记一笔 / 加待办」直达录入。见 3.13 |
 

@@ -39,7 +39,8 @@ import { addExcerpt } from '../db/ExcerptRepo';
 import {
   ReaderPrefs, loadReaderPrefs, saveReaderPrefs,
   FONT_MIN, FONT_MAX, FLIP_SIM, FLIP_SLIDE, FLIP_SCROLL,
-  LINE_TIGHT, LINE_NORMAL, LINE_LOOSE
+  LINE_TIGHT, LINE_NORMAL, LINE_LOOSE,
+  INSET_NONE, INSET_MEDIUM, INSET_LARGE
 } from '../common/ReaderPrefs';
 
 const READER_BOOK_KEY: string = 'uiReaderBook';
@@ -152,6 +153,8 @@ struct ReaderPage {
   @State lineHeight: number = LINE_NORMAL;
   @State flipMode: string = FLIP_SLIDE;
   @State nightMode: boolean = false;
+  /** 页边距：原生分页把正文上下让给页眉页脚，裁剪量见 ReaderPrefs 说明 */
+  @State pageInset: number = INSET_MEDIUM;
   @State settingShown: boolean = false;
   @State catalogShown: boolean = false;
   @State catalog: CatalogEntry[] = [];
@@ -236,6 +239,7 @@ struct ReaderPage {
       this.lineHeight = prefs.lineHeight;
       this.flipMode = prefs.flipMode;
       this.nightMode = prefs.night;
+      this.pageInset = prefs.pageInset;
     } catch (err) {
       // 读设置失败就用默认值，不影响打开书
     }
@@ -365,6 +369,26 @@ struct ReaderPage {
     }
   }
 
+  /** 阅读组件高度：比正文区高 2×inset，多出来的上下两段用来放被顶出去的页眉页脚 */
+  private readerHeight(): string {
+    if (this.pageInset === INSET_NONE) {
+      return '100%';
+    }
+    return `calc(100% + ${this.pageInset * 2}vp)`;
+  }
+
+  /** 页边距换算成像素：视口高度要用 px，组件尺寸用 vp，两处都从这里取 */
+  private insetPx(): number {
+    if (this.pageInset === INSET_NONE) {
+      return 0;
+    }
+    try {
+      return Math.round(this.getUIContext().vp2px(this.pageInset)) * 2;
+    } catch (err) {
+      return 0;
+    }
+  }
+
   /** 纸墨主题排版，颜色与 Theme.ets / color.json 三处对应 */
   private pageConfig(): readerCore.ReaderSetting {
     const config: readerCore.ReaderSetting = {
@@ -381,7 +405,9 @@ struct ReaderPage {
       flipMode: this.isScrollMode() ? FLIP_SLIDE : this.flipMode,
       scaledDensity: 1,
       viewPortWidth: this.viewW > 0 ? this.viewW : 1080,
-      viewPortHeight: this.viewH > 0 ? this.viewH : 1920
+      // 组件被加高了 2×inset（把页眉页脚顶出可视区），视口同步加高，
+      // 这样「组件像素 / 视口像素」仍是 1，字号与行距不会被拉伸。
+      viewPortHeight: this.viewH > 0 ? this.viewH + this.insetPx() : 1920
     };
     return config;
   }
@@ -826,7 +852,8 @@ struct ReaderPage {
       lineHeight: this.lineHeight,
       // 跳转临时用过上下滑动的话，写回用户原本的选择
       flipMode: this.jumpedFromExcerpt ? this.restoreFlip : this.flipMode,
-      night: this.nightMode
+      night: this.nightMode,
+      pageInset: this.pageInset
     };
     this.jumpedFromExcerpt = false;
     saveReaderPrefs(getContext(this) as common.Context, prefs).catch(() => {
@@ -877,6 +904,16 @@ struct ReaderPage {
       return;
     }
     this.nightMode = on;
+    this.applySetting();
+    this.persist();
+  }
+
+  /** 页边距：改动后视口与组件高度一起变，需要重新下发配置并重排 */
+  private setInset(inset: number): void {
+    if (this.pageInset === inset) {
+      return;
+    }
+    this.pageInset = inset;
     this.applySetting();
     this.persist();
   }
@@ -1170,12 +1207,15 @@ struct ReaderPage {
             .padding(30)
           } else if (this.ready) {
             // 组件常驻、只切 visibility：销毁会连带 controller / 解析器失效，切回分页要重新 init
+            // 加高 2×inset 并上移 inset：Reader Kit 原生分页在上下预留了页眉页脚，
+            // 这样把那两块空白顶到可视区外，正文填满整块。视口同步加高（见 pageConfig），字号比例不变。
             ReadPageComponent({
               controller: this.controller,
               readerCallback: this.onReaderReady
             })
               .width('100%')
-              .height('100%')
+              .height(this.readerHeight())
+              .offset({ y: -this.pageInset })
               .visibility(this.isScrollMode() ? Visibility.None : Visibility.Visible)
 
             if (this.isScrollMode()) {
@@ -1206,6 +1246,8 @@ struct ReaderPage {
         }
         .width('100%')
         .layoutWeight(1)
+        // 裁掉被顶出可视区的页眉页脚，否则加高上移的组件会盖到标题栏 / 底部
+        .clip(true)
         .onAreaChange((oldArea: Area, newArea: Area) => {
           const w: number = Number(newArea.width);
           const h: number = Number(newArea.height);
@@ -1462,6 +1504,19 @@ struct ReaderPage {
           active: Math.abs(this.lineHeight - LINE_LOOSE) < 0.01,
           onTap: () => this.setLine(LINE_LOOSE)
         })
+      }
+      .width('100%')
+      .height(44)
+      .alignItems(VerticalAlign.Center)
+
+      Row() {
+        Text('页边距')
+          .fontSize(12)
+          .fontColor(this.nightMode ? C.darkSub : C.ink2)
+          .width(48)
+        this.optionChip({ label: '标准', active: this.pageInset === INSET_NONE, onTap: () => this.setInset(INSET_NONE) })
+        this.optionChip({ label: '紧凑', active: this.pageInset === INSET_MEDIUM, onTap: () => this.setInset(INSET_MEDIUM) })
+        this.optionChip({ label: '满版', active: this.pageInset === INSET_LARGE, onTap: () => this.setInset(INSET_LARGE) })
       }
       .width('100%')
       .height(44)

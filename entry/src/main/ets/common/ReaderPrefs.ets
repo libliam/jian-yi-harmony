@@ -1,5 +1,5 @@
 /**
- * 简忆 · 阅读设置（字号 / 行距 / 翻页方式 / 底色）
+ * 简忆 · 阅读设置（字号 / 行距 / 翻页方式 / 底色 / 页边距）
  *
  * 落 Preferences（jianyi_reader），退出阅读页、重启应用都保持。
  * 之前这几项只存在页面 @State 里，页面一销毁就回默认值 —— 用户设完字号退出去再进来又变大。
@@ -21,6 +21,7 @@ const FONT_KEY: string = 'reader_font_size';
 const LINE_KEY: string = 'reader_line_height';
 const FLIP_KEY: string = 'reader_flip_mode';
 const NIGHT_KEY: string = 'reader_night';
+const INSET_KEY: string = 'reader_page_inset';
 
 /** 字号区间（vp 等效值），12 起不至于看不清，26 封顶避免一屏只剩几行 */
 export const FONT_MIN: number = 12;
@@ -42,11 +43,23 @@ export const LINE_NORMAL: number = 1.8;
 export const LINE_LOOSE: number = 2.2;
 export const LINE_DEFAULT: number = LINE_NORMAL;
 
+/**
+ * 页边距（vp）：Reader Kit 原生分页组件在正文上下预留了页眉页脚，
+ * 只能靠「组件加高 + 上移 + 父容器裁切」把这块空白顶出可视区。
+ * 这里是每边裁掉的量：0 不裁（保留系统页眉页脚），24/48 逐步填满。
+ * 只作用于仿真/横滑的原生分页；自绘的上下滚动本来就没有页眉页脚，不受影响。
+ */
+export const INSET_NONE: number = 0;
+export const INSET_MEDIUM: number = 24;
+export const INSET_LARGE: number = 48;
+export const INSET_DEFAULT: number = INSET_MEDIUM;
+
 export interface ReaderPrefs {
   fontSize: number;
   lineHeight: number;
   flipMode: string;
   night: boolean;
+  pageInset: number;
 }
 
 export function defaultReaderPrefs(): ReaderPrefs {
@@ -54,7 +67,8 @@ export function defaultReaderPrefs(): ReaderPrefs {
     fontSize: FONT_DEFAULT,
     lineHeight: LINE_DEFAULT,
     flipMode: FLIP_DEFAULT,
-    night: false
+    night: false,
+    pageInset: INSET_DEFAULT
   };
   return p;
 }
@@ -68,6 +82,17 @@ function normalizeLine(value: number): number {
     return LINE_LOOSE;
   }
   return LINE_NORMAL;
+}
+
+/** 页边距取值收敛到三档，避免 Preferences 里留下手工改坏的数值 */
+function normalizeInset(value: number): number {
+  if (Math.abs(value - INSET_NONE) < 0.5) {
+    return INSET_NONE;
+  }
+  if (Math.abs(value - INSET_LARGE) < 0.5) {
+    return INSET_LARGE;
+  }
+  return INSET_MEDIUM;
 }
 
 /** 读设置；读不到（首次使用 / Preferences 异常）一律回默认值，不让阅读页打不开 */
@@ -89,6 +114,10 @@ export async function loadReaderPrefs(context: common.Context): Promise<ReaderPr
       result.flipMode = flip;
     }
     result.night = p.getSync(NIGHT_KEY, false) === true;
+    const inset: preferences.ValueType = p.getSync(INSET_KEY, INSET_DEFAULT);
+    if (typeof inset === 'number') {
+      result.pageInset = normalizeInset(inset);
+    }
   } catch (err) {
     return result;
   }
@@ -103,5 +132,6 @@ export async function saveReaderPrefs(context: common.Context, prefs: ReaderPref
   await p.put(LINE_KEY, prefs.lineHeight);
   await p.put(FLIP_KEY, prefs.flipMode);
   await p.put(NIGHT_KEY, prefs.night);
+  await p.put(INSET_KEY, prefs.pageInset);
   await p.flush();
 }

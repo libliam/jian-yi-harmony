@@ -13,8 +13,11 @@ import { str, strOrNull, num } from './RowUtil';
 
 const TABLE: string = 'entry';
 
-/** 页面上的分类标签，与原型 .chips 一一对应 */
-export const ENTRY_CHIPS: string[] = ['全部', '哲思', '写作', '剪藏', '生活', '未分类'];
+/**
+ * 标签维度的分类，和 QuoteView 的 QUOTE_CHIPS 保持一致。
+ * 「剪藏」是 type 不是标签、「摘录」是另一张表，都不在这排里。
+ */
+export const ENTRY_CHIPS: string[] = ['全部', '哲思', '写作', '生活', '工作', '未分类'];
 
 export function formatTags(input: string): string {
   const cleaned: string[] = input.split(/[,，]/)

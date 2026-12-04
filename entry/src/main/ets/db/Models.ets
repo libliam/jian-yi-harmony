@@ -123,6 +123,26 @@ export interface MoodRow extends BaseRow {
   tags: string | null;
 }
 
+/** 重复提醒规则类型：每月几号 / 每周几 */
+export enum PlanRuleType {
+  MonthDays = 'month_days',
+  WeekDays = 'week_days'
+}
+
+/**
+ * 重复提醒规则（计划页）。一条规则在查询时展开成若干天的待办，不落每一行。
+ * days 存逗号分隔数字：month_days 为 1-31 的日期号；week_days 为 1-7（1=周一，7=周日）。
+ */
+export interface PlanRuleRow extends BaseRow {
+  title: string;
+  ruleType: PlanRuleType;
+  days: string;
+  /** 1 = 全天；0 = 在 remindAt 时刻提醒 */
+  allDay: number;
+  /** 'HH:mm'，allDay=1 时为 null */
+  remindAt: string | null;
+}
+
 /** 日程时间块（计划页） */
 export interface EventRow extends BaseRow {
   title: string;

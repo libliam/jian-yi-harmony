@@ -18,6 +18,7 @@ import { preferences } from '@kit.ArkData';
 import { userAuth } from '@kit.UserAuthenticationKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 
 const TAG: string = 'JianYiAuth';
 
@@ -25,6 +26,15 @@ const PREF_NAME: string = 'jianyi_meta';
 const LOCK_ENABLED_KEY: string = 'app_lock_enabled';
 /** 一次性修复标记：旧实现认证回调失效导致锁死，升级后先关锁让用户进来 */
 const LOCK_FIX_KEY: string = 'lock_fix_v1';
+/** 一次性救急标记：只有生物识别一条路，识别失败就进不去；升级后关锁让用户进来设 PIN */
+const STUCK_FIX_KEY: string = 'lock_fix_v2';
+/** 解锁密码：只存 SHA-256(salt:PIN)，绝不存明文 */
+const PIN_HASH_KEY: string = 'app_lock_pin_hash';
+const PIN_SALT_KEY: string = 'app_lock_pin_salt';
+const PIN_FAIL_KEY: string = 'app_lock_pin_fail';
+const PIN_LOCK_UNTIL_KEY: string = 'app_lock_pin_lock_until';
+const PIN_MAX_FAIL: number = 5;
+const PIN_LOCK_MS: number = 60 * 1000;
 
 /** 应用锁是否已开启（Preferences，跨重启） */
 export async function isLockEnabled(context: common.Context): Promise<boolean> {
@@ -41,15 +51,43 @@ export async function isLockEnabled(context: common.Context): Promise<boolean> {
 export async function repairLegacyLock(context: common.Context): Promise<void> {
   const opts: preferences.Options = { name: PREF_NAME };
   const p: preferences.Preferences = await preferences.getPreferences(context, opts);
-  if (p.getSync(LOCK_FIX_KEY, false) === true) {
+  const fixDone: boolean = p.getSync(LOCK_FIX_KEY, false) === true;
+  const enabled: boolean = p.getSync(LOCK_ENABLED_KEY, false) === true;
+  hilog.info(0x0000, TAG, 'repairLegacyLock fixDone=%{public}d enabled=%{public}d',
+    fixDone ? 1 : 0, enabled ? 1 : 0);
+  if (fixDone) {
     return;
   }
-  if (p.getSync(LOCK_ENABLED_KEY, false) === true) {
+  if (enabled) {
     await p.put(LOCK_ENABLED_KEY, false);
     await p.flush();
     hilog.info(0x0000, TAG, 'legacy lock disabled for upgrade');
   }
   await p.put(LOCK_FIX_KEY, true);
+  await p.flush();
+}
+
+/**
+ * 一次性救急：旧版应用锁只有生物识别一条路，识别失败就完全进不去。
+ * 升级首次启动把锁关掉（数据 / PIN 都不动），让用户进来设置 PIN 后再开。
+ * 必须在 Index 读锁开关之前调用；标记落盘后不再执行。
+ */
+export async function repairStuckLock(context: common.Context): Promise<void> {
+  const opts: preferences.Options = { name: PREF_NAME };
+  const p: preferences.Preferences = await preferences.getPreferences(context, opts);
+  const fixDone: boolean = p.getSync(STUCK_FIX_KEY, false) === true;
+  const enabled: boolean = p.getSync(LOCK_ENABLED_KEY, false) === true;
+  hilog.info(0x0000, TAG, 'repairStuckLock fixDone=%{public}d enabled=%{public}d',
+    fixDone ? 1 : 0, enabled ? 1 : 0);
+  if (fixDone) {
+    return;
+  }
+  if (enabled) {
+    await p.put(LOCK_ENABLED_KEY, false);
+    unlock();
+    hilog.info(0x0000, TAG, 'stuck lock disabled for upgrade');
+  }
+  await p.put(STUCK_FIX_KEY, true);
   await p.flush();
 }
 
@@ -144,4 +182,119 @@ export function authenticate(
     hilog.error(0x0000, TAG, 'auth error code=%{public}d', e.code);
     onFail(e.code);
   }
+}
+
+// ---------------------------------------------------------------------------
+// 解锁密码（PIN）
+//
+// 生物识别可能失败（手湿、贴膜、没录），必须留一条密码退路。
+// 密码不明文保存：Preferences 里只存 SHA-256(salt + ':' + PIN)，salt 随机生成。
+// 连续失败 5 次锁定 60 秒，避免被穷举。
+// ---------------------------------------------------------------------------
+
+function getPrefs(context: common.Context): Promise<preferences.Preferences> {
+  const opts: preferences.Options = { name: PREF_NAME };
+  return preferences.getPreferences(context, opts);
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out: string = '';
+  for (let i: number = 0; i < bytes.length; i++) {
+    const v: number = bytes[i];
+    out += v < 16 ? '0' + v.toString(16) : v.toString(16);
+  }
+  return out;
+}
+
+function randomHex(byteCount: number): string {
+  const bytes: Uint8Array = new Uint8Array(byteCount);
+  for (let i: number = 0; i < byteCount; i++) {
+    bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return bytesToHex(bytes);
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const bytes: Uint8Array = new Uint8Array(text.length);
+  for (let i: number = 0; i < text.length; i++) {
+    bytes[i] = text.charCodeAt(i) & 0xff;
+  }
+  const md: cryptoFramework.Md = cryptoFramework.createMd('SHA256');
+  const input: cryptoFramework.DataBlob = { data: bytes };
+  await md.update(input);
+  const digest: cryptoFramework.DataBlob = await md.digest();
+  return bytesToHex(digest.data);
+}
+
+/** 是否已经设置过解锁密码 */
+export async function hasPin(context: common.Context): Promise<boolean> {
+  const p: preferences.Preferences = await getPrefs(context);
+  return (p.getSync(PIN_HASH_KEY, '') as string).length > 0;
+}
+
+/** 设置 / 修改解锁密码。调用方负责校验 6 位数字 */
+export async function setPin(context: common.Context, pin: string): Promise<void> {
+  const p: preferences.Preferences = await getPrefs(context);
+  const salt: string = randomHex(16);
+  await p.put(PIN_SALT_KEY, salt);
+  await p.put(PIN_HASH_KEY, await sha256Hex(salt + ':' + pin));
+  await p.put(PIN_FAIL_KEY, 0);
+  await p.put(PIN_LOCK_UNTIL_KEY, 0);
+  await p.flush();
+  hilog.info(0x0000, TAG, 'pin set');
+}
+
+/** 清除密码（关闭应用锁时可选调用；保留也行，下次开直接能用） */
+export async function clearPin(context: common.Context): Promise<void> {
+  const p: preferences.Preferences = await getPrefs(context);
+  await p.put(PIN_HASH_KEY, '');
+  await p.put(PIN_SALT_KEY, '');
+  await p.put(PIN_FAIL_KEY, 0);
+  await p.put(PIN_LOCK_UNTIL_KEY, 0);
+  await p.flush();
+}
+
+/** 密码校验：成功清零失败计数；失败累加，达到阈值锁定 60 秒 */
+export async function verifyPin(context: common.Context, pin: string): Promise<boolean> {
+  const p: preferences.Preferences = await getPrefs(context);
+  const until: number = p.getSync(PIN_LOCK_UNTIL_KEY, 0) as number;
+  if (Date.now() < until) {
+    return false;
+  }
+  if (until > 0) {
+    // 上次锁定已过期，给新一轮 5 次机会，避免一旦触发就永远锁着
+    await p.put(PIN_LOCK_UNTIL_KEY, 0);
+    await p.put(PIN_FAIL_KEY, 0);
+    await p.flush();
+  }
+  const stored: string = p.getSync(PIN_HASH_KEY, '') as string;
+  const salt: string = p.getSync(PIN_SALT_KEY, '') as string;
+  if (stored.length === 0) {
+    return false;
+  }
+  const got: string = await sha256Hex(salt + ':' + pin);
+  if (got === stored) {
+    await p.put(PIN_FAIL_KEY, 0);
+    await p.put(PIN_LOCK_UNTIL_KEY, 0);
+    await p.flush();
+    return true;
+  }
+  const fails: number = (p.getSync(PIN_FAIL_KEY, 0) as number) + 1;
+  await p.put(PIN_FAIL_KEY, fails);
+  if (fails >= PIN_MAX_FAIL) {
+    await p.put(PIN_LOCK_UNTIL_KEY, Date.now() + PIN_LOCK_MS);
+  }
+  await p.flush();
+  hilog.info(0x0000, TAG, 'pin mismatch, fails=%{public}d', fails);
+  return false;
+}
+
+/** 密码锁定剩余秒数（0 表示没锁定），给锁屏页提示用 */
+export async function pinLockSeconds(context: common.Context): Promise<number> {
+  const p: preferences.Preferences = await getPrefs(context);
+  const until: number = p.getSync(PIN_LOCK_UNTIL_KEY, 0) as number;
+  if (until <= Date.now()) {
+    return 0;
+  }
+  return Math.ceil((until - Date.now()) / 1000);
 }

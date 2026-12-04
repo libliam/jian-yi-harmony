@@ -314,7 +314,7 @@
 - **临时切翻页方式不写进设置**：跳回时强制用上下滑动（只有它能精确定位），但 `persist()` 写的是 `restoreFlip`（进页面时用户原本的选择），并清 `jumpedFromExcerpt`；用户在页面里自己点了翻页方式则先清标记，之后正常保存。
 - **进度回写必须「章节变了就写」**。以前一刀切节流 1.5s，退出得快时最后一个章节没落库，`book.last_chapter` 一直是 0 —— 分页模式靠 Reader Kit 内部记忆看不出来，滚动模式就傻乎乎从书首开始。现在 `chapter !== lastChapterSaved` 立即写，只对「同章内翻页」节流。滚动模式另加两条：`aboutToDisappear` 补一次；但若用户没动过（`currentChapter === enterChapter`）就不写，否则会把别的模式留下的进度改小。
 - **数据**：`DB_VERSION` 3，新表 `excerpt`（`book_id / book_title / chapter / para_index / quote_text / note`）。`book_title` 冗余存一份，书被删了摘录还能显示出处。原文和感悟同一条记录（用户明确要的形态，别拆两张表）。
-- **管理入口**：语录页 chips 里「全部」之后加「摘录」，和语录并列。卡片可「原文 ↗ / 补一句 / 删除」，删除走 `getPromptAction().showDialog` 二次确认。空态说清「把翻页切成上下、长按选中」，并给「去书架」按钮 —— 空态必须给下一步（项目规则 5）。
+- **管理入口**：2026-12-04 起改为语录页 chip 条**右侧固定入口**（朱砂色 `摘录 N`），不再混在分类 chips 里 —— 分类只按标签一维，摘录是另一张表、不是分类维度。卡片可「原文 ↗ / 补一句 / 删除」，删除走 `getPromptAction().showDialog` 二次确认。空态说清「把翻页切成上下、长按选中」，并给「去书架」按钮 —— 空态必须给下一步（项目规则 5）。
 - **顺带修掉**：设置面板「目录」那一行原来只有左侧两个字能点，手指落在右边「26 节 ›」会落空（内层 Row 吃掉点击）。给内层 Row 挂同一个 onClick 后整行可点。
 
 **3.24 附：长按与点击的互相干扰（2026-12-03 二次修复，用户真机反馈）**
@@ -344,7 +344,19 @@
 
 绕开办法（方案 B）：`ReadPageComponent` 高度设 `calc(100% + 2×inset vp)` + `.offset({ y: -inset })` 把页眉页脚顶出可视区，父 Stack `.clip(true)` 裁掉溢出；**视口高度必须同步 `viewH + vp2px(inset)×2`**，否则「组件像素/视口像素」≠1 会把字号行距拉伸。做成可调三档存 `ReaderPrefs.pageInset`（0/24/48，默认 24），设置面板一行，真机一次调好不反复装机。只对原生分页生效，自绘上下滚动本就无页眉页脚。
 
-**待真机确认**：页眉是视口百分比还是绝对像素未知。若随视口等比变高，24vp 可能裁不干净（顶部仍留白），需调大 `INSET_LARGE`。12-04 设备未连，只编译通过未装机。
+**真机已验（12-04 下午）**：页眉是**绝对像素**，不是视口百分比，方案成立。设置面板出现「页边距」三档即新包标志。三档正文首行距标题栏底部：标准 ~170px（原始留白）/ 紧凑 24vp ~85px / 满版 48vp ~30px，三档首行末行都不切字。默认紧凑够用，想更满切满版；测试后已把档位恢复紧凑。
+
+### 3.27 语录页横滑分类 + 分类体系理顺（2026-12-04）
+
+用户想让语录分类像待办三段那样横滑切换；又问「类型和标签什么区别，录入两个都选、展示却是多个分类」——查出展示端把四个维度拍成一排。
+
+- **横滑复用待办页模式**：列表 Scroll 挂 `PanGesture({ direction: Horizontal, distance: 14 })`，`onActionEnd` 看 `offsetX` 超 ±`SWIPE_MIN`(56) 才切，到头不循环；内容 Column `.translate({ x: paneOffset })` + `animateTo` 220ms 轻推回弹；只认横向、竖向滚动不受影响。分类状态存 AppStorage（`QUOTE_CHIP_KEY` + `setQuoteChip()`），和待办 `uiTodoPane` 同一套路，记住上次选择。
+- **chip 自动跟随**：chip 条 `Scroll(chipScroller)` + `scrollToIndex(idx, true, ScrollAlign.CENTER)`；组件未挂载时调用会抛，`try/catch` 吞掉即可。`aboutToAppear` 里也调一次，记住的分类不在首屏时初始就滚到它。
+- **分类只有一个维度 = 标签**：`QUOTE_CHIPS = ['全部','哲思','写作','生活','工作','未分类']`。原 7 个 chip 混了四种来源（摘录=另一张表 / 剪藏=type / 哲思写作生活=tag / 全部未分类=筛选口径），其中「工作」录入可选但 chip 没有、「语录」「手记」类型没 chip——用户拍板理顺。
+- **摘录从分类里拿出来**：chip 条右侧固定朱砂色入口 `摘录 N`（`excerptMode` 开关），不占分类位、不进横滑序列（`swipeChip` 里 `if (excerptMode) return`）。类型退到后台只决定卡片样式（`EntryType.Snippet` → snippetCard）。录入端 `TAG_OPTIONS` 本就和标签维度对齐，不用改。
+- **教训**：录入端两个正交维度（type / tags）本身没错，错在展示端把它们和「另一张表」「筛选口径」拍成一维 chip。设计分类时先问「这几个 chip 是不是同一个维度的事」。
+
+**编译** BUILD SUCCESSFUL。设备断开未装机，横滑手感 / chip 跟随 / 摘录入口待真机验。
 
 ### 3.25 真机调试效率：六轮装机换来的四条硬规矩（2026-12-03 晚，用户反馈「花太多时间」）
 
@@ -458,13 +470,67 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 
 实测 BUILD SUCCESSFUL（约 47s）；警告均为存量（`Function may throw exceptions`、`getContext` / `showToast` 弃用）。
 
+### 3.28 应用锁彻底解不开 → PIN 密码回退 + 一次性救急（2026-12-04）
+
+**根因**：应用锁只有系统生物识别一条路（`userAuth`），一旦指纹/面容识别失败就完全进不去，用户截图停在「没能识别」后无法前进。这是设计缺陷，不是认证代码写错——之前修的是「成功后 router.back 卡死」，这次是「根本没有第二条路」。
+
+**修法（用户选「PIN 回退 + 救急」）**：
+- `AppLock.ets`：新增 `repairStuckLock()`（`lock_fix_v2` 标记，升级首次启动强制关锁 + `unlock()`，不碰数据 / PIN，必须在 Index 读锁开关之前）；新增 PIN 能力 `hasPin/setPin/clearPin/verifyPin/pinLockSeconds`。**密码只存 SHA-256(salt + ':' + PIN)**，`@kit.CryptoArchitectureKit` 的 `createMd('SHA256')`，salt 16 字节随机；Preferences 里绝不落明文。连续失败 5 次锁 60 秒。
+- `Index.ets`：`repairLegacyLock` 后紧接 `repairStuckLock`，再读 `isLockEnabled`——顺序不能反，否则刚关的锁又被压回来。
+- `SettingsView.ets`：开启应用锁时**必须先设 6 位 PIN**（两遍输入一致才落开关），否则中途取消会把开关弹回 false；已开启时多一行「修改解锁密码」。弹层用 Stack 覆盖，遮罩色 `C.mask` 从 Theme 取。
+- `LockPage.ets`：两条解锁路径——系统生物识别 + 6 位密码；「忘记密码？」走系统生物识别验证后重设 PIN（避免两条路同时断）；`onBackPress` 在密码态只退回生物识别入口，不解锁。
+- **API 核对**：`cryptoFramework.DataBlob` 字段就是 `data: Uint8Array`；`md.update(input)` / `md.digest()` 都是 Promise。没用 `TextInput.type(InputType.Number)` / `showPassword`（本机 SDK 声明未搜到，保守起见用 `onChange` 手动过滤非数字，最多 6 位）。
+
+**编译**：BUILD SUCCESSFUL，只有存量警告。**真机待验**（设备未连）：救急包装上后自动解锁进入 → 设置页开启锁设 PIN → 锁屏页密码解锁 → 生物识别解锁 → 忘记密码重设。
+
+**前置教训仍有效**：`lock_fix_v1` 已写过，不会再触发；`lock_fix_v2` 只这一次。以后再加新锁死救急要用新标记，不能复用。
+
+**真机验证（2026-12-04 16:12，连机装包）**：救急关锁生效（装包直接进主页）→ 设置页开锁设 PIN → 冷启动锁屏页正常出现 → 密码解锁成功回主页。过程中又抓出一个真 bug：
+- `toggleLock(true)` 为了开关视觉跟随先把 `this.lockOn = true`，`submitPin()` 里却用 `if (!this.pinChanging && !this.lockOn)` 判断是否落锁开关——条件永远为假，**PIN 存了、UI 显示「已开启」，Preferences 里 `app_lock_enabled` 根本没写**，冷启动自然不锁。
+- 修法：改判 `if (!this.pinChanging)`（新设 PIN 必写锁开关，改 PIN 不动开关）。**教训：别用被本流程提前改过的 UI 状态当业务落盘条件。**
+- 诊断手段：`hilog -T JianYiAuth` 打印 `repairLegacyLock / repairStuckLock / cold start lockEnabled`，一眼看出锁值是 0 且不是 repair 关的；沙箱 Preferences 文件 shell 无权读，别浪费时间试。
+- 密码注入用 `uitest uiInput inputText <x> <y> <6位测试PIN>`；**输入后键盘仍占屏，必须先 `keyEvent Back` 收键盘再点「解锁」**，否则坐标点落在键盘上，看起来「点了没反应」。
+
+**提醒同步验证**：系统通知权限全开，但「每晚回顾提醒」发布失败——日志 `VerifyCloudCapability failed, capability = reminder_capability` + `The number of reminders exceeds the limit[0]`，UI 提示「没能开启」。确认就是 AGC「代理提醒」能力未开通 / 配额为 0，代码无能为力，需用户去 AGC 控制台开通能力、重签 Profile、用手动签名包安装。
+
+### 3.29 计划页重复提醒：规则现算展开 + 月历视图（2026-12-04）
+
+用户要「像系统日历那样灵活」：某件事在当月某几天自由选、可全天、也可按每周几。三个取舍用户拍板：①AGC 代理提醒搁置，**先只做规则和日历视图，到点不响**（将来开通在 `publishEventReminder` 旁边接一条即可）；②**共用计划页加一种类型**，不新开 tab、不替换现有时间段日程；③规则范围 = **月历多选日期 + 每周几 + 全天开关**（具体时刻没选，但字段 `remind_at` 已留，关掉全天就出时间滚轮）。
+
+**模型**：DB v4 新表 `plan_rule`。一条规则一行，`days` 是逗号分隔数字串（month_days=1-31；week_days=1-7，**1=周一**）。**规则在查询时现算展开，绝不落每一行**——改一次规则所有日子跟着变，这是和 event（单日时段）的根本区别。`PlanRuleRepo.ruleHits(rule, date)` 纯函数判断命中，`ruleDatesInRange` 给范围展开。
+
+**踩坑**：
+- `@Builder` 里不能写 `const` 局部变量（编译报 10905209「Only UI component syntax can be written here」），选中态/标签一律内联表达式。
+- `QuickSheet.saveEdit` 原来无条件关弹层；规则校验失败（没选日期）时会被误关。改成返回 boolean，调用方按结果决定是否 closeSheet。
+- `PlanView` 是被 Index 内嵌的 `@Component`，**不是 `@Entry`**——重写时别手滑加上，否则脱离系统页面栈。
+- 周条原来固定 `currentWeek()`，选中别日后周条不跟着走；改用 `DateUtil.weekAround(date)`。
+
+**改动文件**：`db/JianYiDb.ets`（DDL_V4 + v4 迁移）、`db/Models.ets`（PlanRuleType / PlanRuleRow）、`db/PlanRuleRepo.ets`（新）、`view/QuickSheet.ets`（plan_rule 表单 + dayChips + saveEdit 返回 boolean）、`view/PlanView.ets`（重写：周/月切换 + 月历打点 + 规则展开项 + 长按菜单）、`common/DateUtil.ets`（weekAround / monthGrid / shiftMonth / monthRange）、`common/Bus.ets`（注释）。
+**编译** BUILD SUCCESSFUL，无新增警告。设备断开未装机；待验：v3→v4 迁移、建两类规则、月历打点、编辑删除、周月切换。
+
+### 3.30 全天事项的多次提醒 + 今日页应用内提示（2026-12-04）
+
+用户问「全天到底怎么提醒的」——查证后确认当时**只是月历打点 + 当天列表显示「全天」，没有任何主动提醒**。用户追加两点：全天也要能设多个提醒时刻（举例 9/12/18）；AGC 以后会开通。
+
+**多时刻**：`remind_at` 由单个 `HH:mm` 改成逗号串（如 `09:00,12:00,18:00`），`PlanRuleRepo.parseRemindTimes()` 统一解析并兼容旧单值。`QuickSheet` 全天模式下新增 8 个预设整点 chip 多选（默认 09/12/18，全不选 = 纯全天安排）、编辑正确回填、非全天仍用单个时间滚轮。`PlanView.ruleTimeSuffix()` 在规则摘要后列出所有时刻。
+
+**应用内提示**：`TodayView` 载入时 `listPlanRules()` + `ruleHits(r, today())`，「今日安排」上方出卡片列出今天命中的重复提醒（左侧标签「全天」或首个时刻，副标题列全部时刻），点卡片 `setPlanDate(today()) + switchTab(4)` 跳计划页。**不依赖通知权限，AGC 没开通也能看见**。
+
+**AGC 预留**：`BizReminder.syncPlanRuleReminders()` 把规则展开成未来 14 天的命中日、每个时刻各发一条 CALENDAR（Preferences key `rule_rem_<id>` 存已发 id，重复调用先取消旧的）；`cancelPlanRuleReminders()` 给删除用。已在 QuickSheet 新建/编辑、PlanView 删除处接好调用——当前 AGC 未开通会静默失败（1700002），不阻断写库；**开通后不用改调用方，通知自动生效**。
+
+**真机已验（2026-12-04 18:45，连机装包）**：建一条「每月 4 号 / 全天 / 09:00+12:00+18:00」的 dgl 规则 → 计划页显示 `每月 4 号 · 提醒 09:00 / 12:00 / 18:00`；今日页滚到「今日安排」出卡片「今天的重复提醒 / 全天 / dgl / 提醒 09:00 / 12:00 / 18:00」，点卡片跳计划页；长按编辑，全天开关与 9/12/18 三个 chip 正确回填；改 12→14 保存后列表即时更新；删除（有二次确认弹层）后计划页与今日页卡片同步消失，测试规则已清理干净。
+
+**途中揪出的真 bug（已修）**：`PlanView` 的 `ForEach(ruleHitsToday)` key 是 `id|label`，全天规则 label 恒为「全天」，改 `remind_at` 后 key 不变 → **数据写进去了但列表副标题不重画**（重新进编辑能看到新值，误判成保存失败）。`TodayView` 卡片 key 是纯 `r.id`，同病。两处 key 都补上 `title|days|allDay|remindAt`。这又是 AGENTS 3.10「ForEach key 必须带变化字段」的复发，**以后凡是列表项副标题依赖变更后字段，key 里必须带上**。
+
+**真机调试补充**：`uitest longClick` 偶发失效（长按后菜单不出现），再发一次即可；删除规则有二次确认弹层，别以为点一次「删除」就完事。今日页 Scroll 按需渲染，屏幕外的「今日安排」区块要 `uiInput swipe` 滚下去才进 dumpLayout。`hvigor assembleHap` BUILD SUCCESSFUL，只有存量警告。
+
 ## 4. 系统能力清单（当前状态）
 
 | 能力 | 状态 | 说明 |
 |---|---|---|
 | 系统返回键 / 侧滑返回 | ✅ 已接，行为已真机确认 | 搜索页 / 二级页由系统页面栈自动 pop；`Index.onBackPress` 管录入弹层、回今日、二次退出 Toast；11-13 真机确认逐层返回与退出提示 |
 | 数据安全：数据库加密 | 🟡 已实现，待真机验证 | `StoreConfig.encrypt:true` + `SecurityLevel.S4`；老库走 `rekeyEx()` 原地加密不丢数据，失败降级保可用；见 3.16 |
-| 应用锁（指纹 / 面容） | 🟡 已修卡死，待复验解锁 | 系统 `userAuth` 原生认证 + 独立 LockPage 吞返回键；12-03 修复静态 router.back 卡死 + 一次性迁移解锁，见 3.17；重新开启后指纹/面容解锁待复验 |
+| 应用锁（指纹 / 面容 / 密码） | 🟡 已加 PIN 回退，待真机验 | 系统 `userAuth` 原生认证 + 独立 LockPage 吞返回键；12-03 修 router.back 卡死（3.17）；12-04 加 6 位 PIN 回退 + 忘记密码重设 + `lock_fix_v2` 一次性救急（3.28），编译过未真机验 |
 | 真实页面栈与系统转场 | ✅ 已做并真机确认（router） | 6 个 `@Entry` 页面（Index / Search / Sub / Growth / Reader / Lock / Settings）+ `main_pages.json`；`UIContext.getRouter()` push / back |
 | 前后台 / 页面生命周期 | 🟡 部分 | `EntryAbility` 有 onForeground/onBackground、onCreate 预热 DB；三个页面 `onPageShow` 挂 UIContext，Index 回来刷新数据 |
 | 本地持久化 | ✅ | RelationalStore + Preferences，断网可用 |
@@ -478,6 +544,7 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 | 独立设置页 | ✅ 已做并真机确认 | 主页右上角小齿轮 → SettingsPage，收拢应用锁 / 全量备份 / 每晚提醒三项；原散落位置移除。见 3.18 |
 | 微光 · 随手记与回顾 | 🟡 真机已能运行，补标待复验 | `growth` 表 + 今日页一步录入 + 独立回顾页 + 搜索接入；11-16 用户真机确认 DB v2 迁移、页面跳转、录入都正常，仅回顾页补标无反应（ForEach key，见 3.7，已修未复验）。设计取舍见 3.6 |
 | 桌面服务卡片 / 图标快捷方式 | 🟡 已实现，待真机验证 | 「简忆·今日」2*2 卡片显示今日待办三条 + 剩余件数，点卡片直达待办录入；图标长按「记一笔 / 加待办」直达录入。见 3.13 |
+| 计划页 · 重复提醒 | 🟡 已实现规则+月历视图，待真机验；到点通知未接 | DB v4 `plan_rule` 表（每月几号 / 每周几 / 全天）；`PlanRuleRepo` 现算展开不落库；计划页周/月切换 + 月历打点 + 规则项长按编辑删除；`QuickSheet` 加 `plan_rule` 表单。AGC 代理提醒搁置，暂不发布系统通知。见 3.29 |
 
 **下一步优先级**：P1、P2 代码均已于 11-23 落地待真机验（通知直达、桌面卡片/快捷方式、Reader Kit 正文、月度小结导出、全量备份导出）；同日新增隐私增强（数据库加密 + 应用锁，待真机验，见 3.16）。P3 迁移 `Navigation` + `NavPathStack`（router 已真机验证，只是 API 现代化，不急，按 project_rules 7 单独一轮）。云同步（本地为主 + 增量同步到你服务器）是后续独立大块，用户有现成服务器但选型未定。
 （11-23 更正：**日程日期选择早已落地**——`PlanView.load()` / `pickDay()` 都调 `setPlanDate()`，`QuickSheet.save()` 的 event 分支读 `uiPlanDate`，周条点哪天日程就落到哪天。此前「`uiPlanDate` 无人写入、日程恒为今天」的记录是过时的，不要再按它开工。）

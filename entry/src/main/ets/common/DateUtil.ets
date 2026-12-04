@@ -79,6 +79,66 @@ export function currentWeek(): DayCell[] {
   return cells;
 }
 
+/** 指定日期所在的一周（周一为首），计划页选中别的日子时周条也要跟着走 */
+export function weekAround(dateStr: string): DayCell[] {
+  const parts: string[] = dateStr.split('-');
+  const base: Date = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  const shift: number = (base.getDay() + 6) % 7;
+  const cells: DayCell[] = [];
+  for (let i: number = 0; i < 7; i++) {
+    const d: Date = new Date(base.getTime());
+    d.setDate(base.getDate() - shift + i);
+    cells.push({
+      date: toDay(d),
+      dow: DOW_SHORT[d.getDay()],
+      num: `${d.getDate()}`,
+      isToday: toDay(d) === today()
+    });
+  }
+  return cells;
+}
+
+/**
+ * 月历网格：固定 42 格（6 周 × 7 天），周一为首。
+ * 不属于本月的格子 date 为空串，只显示灰色数字、不可点。
+ */
+export function monthGrid(year: number, month: number): DayCell[] {
+  const first: Date = new Date(year, month - 1, 1);
+  const shift: number = (first.getDay() + 6) % 7;
+  const start: Date = new Date(year, month - 1, 1 - shift);
+  const todayStr: string = today();
+  const cells: DayCell[] = [];
+  for (let i: number = 0; i < 42; i++) {
+    const d: Date = new Date(start.getTime());
+    d.setDate(start.getDate() + i);
+    const inMonth: boolean = d.getFullYear() === year && d.getMonth() === month - 1;
+    const dateStr: string = toDay(d);
+    cells.push({
+      date: inMonth ? dateStr : '',
+      dow: DOW_SHORT[d.getDay()],
+      num: `${d.getDate()}`,
+      isToday: dateStr === todayStr
+    });
+  }
+  return cells;
+}
+
+/** 'YYYY-MM' → 上/下个月的 'YYYY-MM' */
+export function shiftMonth(anchor: string, delta: number): string {
+  const parts: string[] = anchor.split('-');
+  const d: Date = new Date(Number(parts[0]), Number(parts[1]) - 1 + delta, 1);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+}
+
+/** 'YYYY-MM' 的首日与末日，给范围查询用 */
+export function monthRange(anchor: string): string[] {
+  const parts: string[] = anchor.split('-');
+  const y: number = Number(parts[0]);
+  const m: number = Number(parts[1]);
+  const last: number = new Date(y, m, 0).getDate();
+  return [`${y}-${pad(m)}-01`, `${y}-${pad(m)}-${pad(last)}`];
+}
+
 /** 从 n-1 天前到今天的日期字符串，旧 → 新 */
 export function lastNDays(n: number): string[] {
   const now: Date = new Date();

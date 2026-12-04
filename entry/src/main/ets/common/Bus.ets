@@ -17,6 +17,8 @@ export const REV_KEY: string = 'dbRevision';
 
 export const TAB_KEY: string = 'uiTab';
 export const PANE_KEY: string = 'uiTodoPane';
+/** 语录页当前分类：和待办分段一样记住上次选择，横滑切换也走这里 */
+export const QUOTE_CHIP_KEY: string = 'uiQuoteChip';
 export const SHEET_KEY: string = 'uiSheet';
 export const EDIT_KEY: string = 'uiEditId';
 export const SUB_KEY: string = 'uiSub';
@@ -66,6 +68,7 @@ export function ensureUiState(): void {
   }
   AppStorage.setOrCreate<number>(TAB_KEY, 0);
   AppStorage.setOrCreate<string>(PANE_KEY, 'today');
+  AppStorage.setOrCreate<string>(QUOTE_CHIP_KEY, '全部');
   AppStorage.setOrCreate<string>(SHEET_KEY, '');
   AppStorage.setOrCreate<string>(EDIT_KEY, '');
   AppStorage.setOrCreate<string>(SUB_KEY, '');
@@ -89,6 +92,11 @@ export function switchTab(index: number): void {
 
 export function setTodoPane(pane: string): void {
   AppStorage.setOrCreate<string>(PANE_KEY, pane);
+}
+
+/** 设置语录页分类；点 chip 和左右滑动都走这里 */
+export function setQuoteChip(chip: string): void {
+  AppStorage.setOrCreate<string>(QUOTE_CHIP_KEY, chip);
 }
 
 /** 搜索是独立页面，压入系统页面栈 */
@@ -118,7 +126,7 @@ export function closeSettings(): void {
   popPage();
 }
 
-/** sheet 类型：more / quote / task / think / mood / habit / event；空串表示关闭。新建入口，先清编辑目标 */
+/** sheet 类型：more / quote / task / think / mood / habit / event / plan_rule；空串表示关闭。新建入口，先清编辑目标 */
 export function openSheet(type: string): void {
   AppStorage.setOrCreate<string>(EDIT_KEY, '');
   AppStorage.setOrCreate<string>(SHEET_KEY, type);

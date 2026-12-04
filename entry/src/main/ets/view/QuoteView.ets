@@ -4,26 +4,35 @@
  * 分类筛选、收藏、点开详情、记一句 / 剪藏，全部落到 entry 表。
  * tags 的规范化在 EntryRepo 里做，页面只负责展示。
  *
- * 2026-12-03 起多了一段「摘录」：阅读页长按选中收藏的原文 + 感悟，存在另一张表里。
- * 它和语录不是一回事 —— 摘录自带「回原文那一段」的锚点，所以单独一个分段并列展示，
- * 而不是混进语录列表。摘录卡片可以补写感悟、删掉、或点「原文 ↗」跳回书里那一段。
+ * 分类只按「标签」一个维度：全部 / 哲思 / 写作 / 生活 / 工作 / 未分类。
+ * 「类型」（语录 / 剪藏 / 手记）是录入时的另一个维度，只决定卡片长什么样（剪藏卡带链接），
+ * 不再当筛选项，所以 chip 条里没有「剪藏」。
+ *
+ * 2026-12-03 起的「摘录」：阅读页长按选中收藏的原文 + 感悟，存在另一张表里。
+ * 它自带「回原文那一段」的锚点，和语录不是一回事 —— 2026-12-04 起从分类 chip 里拿出来，
+ * 做成 chip 条右侧的固定入口，避免和标签维度混在一起。摘录卡片可补写感悟、删掉、
+ * 或点「原文 ↗」跳回书里那一段。
  */
 
 import { EntryRow, EntryType, ExcerptRow } from '../db/Models';
 import {
   listEntriesByChip, toggleFavorite, countEntries, displayTags
 } from '../db/EntryRepo';
-import { listExcerpts, removeExcerpt, updateExcerptNote } from '../db/ExcerptRepo';
-import { bumpRevision, openSheet, openQuote, openExcerptSource, switchTab } from '../common/Bus';
+import { listExcerpts, countExcerpts, removeExcerpt, updateExcerptNote } from '../db/ExcerptRepo';
+import {
+  bumpRevision, openSheet, openQuote, openExcerptSource, switchTab,
+  QUOTE_CHIP_KEY, setQuoteChip
+} from '../common/Bus';
 import { C, S, SERIF } from '../common/Theme';
 import { formatDotDate } from '../common/DateUtil';
 import { PageHead, EmptyState } from './Parts';
 
-/** 比 EntryRepo 的 chips 多一个「摘录」，放在「全部」之后，一眼能看到 */
-const QUOTE_CHIPS: string[] = ['全部', '摘录', '哲思', '写作', '剪藏', '生活', '未分类'];
-const CHIP_EXCERPT: string = '摘录';
+/** 分类只按标签一个维度；「摘录」是右侧固定入口，不在这排里；「剪藏」是类型不是分类 */
+const QUOTE_CHIPS: string[] = ['全部', '哲思', '写作', '生活', '工作', '未分类'];
 /** 底部 tab 里「阅读」的下标，摘录空态指路用 */
 const TAB_READER: number = 3;
+/** 左右滑动超过这个距离才换分类，避免手一抖就切走（和待办页一致） */
+const SWIPE_MIN: number = 56;
 
 @Component
 export struct QuoteView {
@@ -31,7 +40,16 @@ export struct QuoteView {
   @State entries: EntryRow[] = [];
   @State excerpts: ExcerptRow[] = [];
   @State total: number = 0;
-  @State chip: string = '全部';
+  @State excerptCount: number = 0;
+  /** 记住上次看的分类，横滑和点 chip 都改它 */
+  @StorageLink(QUOTE_CHIP_KEY) chip: string = '全部';
+  /** 摘录是独立入口，不占分类位；打开时列表显示摘录 */
+  @State excerptMode: boolean = false;
+  /** 切换时内容沿滑动方向轻推一下再回弹，给方向感 */
+  @State paneOffset: number = 0;
+  /** chip 条滚到当前选中项；列表切分类后回顶 */
+  private chipScroller: Scroller = new Scroller();
+  private listScroller: Scroller = new Scroller();
 
   // 补写 / 修改摘录感悟的浮层：editingId 非空即打开
   @State editingId: string = '';
@@ -39,6 +57,8 @@ export struct QuoteView {
 
   async aboutToAppear(): Promise<void> {
     await this.load();
+    // 记住的分类可能不在首屏，chip 条初始就滚到它
+    this.followChip();
   }
 
   onRev(): void {
@@ -47,7 +67,8 @@ export struct QuoteView {
 
   private async load(): Promise<void> {
     this.total = await countEntries();
-    if (this.chip === CHIP_EXCERPT) {
+    this.excerptCount = await countExcerpts();
+    if (this.excerptMode) {
       this.excerpts = await listExcerpts();
       this.entries = [];
     } else {
@@ -56,9 +77,66 @@ export struct QuoteView {
     }
   }
 
-  private async pickChip(chip: string): Promise<void> {
-    this.chip = chip;
+  /** 点 chip 和左右滑动共用的切换入口：写持久化、重拉数据、chip 条跟随、列表回顶 */
+  private async goChip(chip: string, step: number = 0): Promise<void> {
+    if (chip === this.chip && !this.excerptMode) {
+      return;
+    }
+    // 先按方向轻推，再在动画里归位；首帧被合并也不影响切换本身
+    if (step !== 0) {
+      this.paneOffset = step > 0 ? 26 : -26;
+      this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, () => {
+        this.paneOffset = 0;
+      });
+    }
+    // 从摘录入口切回任一分类：退出摘录模式
+    this.excerptMode = false;
+    setQuoteChip(chip);
     await this.load();
+    this.followChip();
+    this.resetScroll();
+  }
+
+  private async pickChip(chip: string): Promise<void> {
+    await this.goChip(chip);
+  }
+
+  /** 摘录入口：独立开关，不影响记住的分类；再点一次回语录 */
+  private async toggleExcerpt(): Promise<void> {
+    this.excerptMode = !this.excerptMode;
+    await this.load();
+    this.resetScroll();
+  }
+
+  /** step = 1 往后一类，-1 往前一类；到头就不动，不循环 */
+  private swipeChip(step: number): void {
+    // 摘录是独立入口，不在分类序列里，横滑不生效
+    if (this.excerptMode) {
+      return;
+    }
+    const cur: number = QUOTE_CHIPS.indexOf(this.chip);
+    const next: number = (cur < 0 ? 0 : cur) + step;
+    if (next < 0 || next >= QUOTE_CHIPS.length) {
+      return;
+    }
+    this.goChip(QUOTE_CHIPS[next], step);
+  }
+
+  /** chip 条把选中项滚到可见；组件还没挂上时 scrollToIndex 会抛，忽略即可 */
+  private followChip(): void {
+    try {
+      this.chipScroller.scrollToIndex(QUOTE_CHIPS.indexOf(this.chip), true, ScrollAlign.CENTER);
+    } catch (err) {
+      // 首次布局前调用会抛，忽略
+    }
+  }
+
+  private resetScroll(): void {
+    try {
+      this.listScroller.scrollEdge(Edge.Top);
+    } catch (err) {
+      // 列表还没挂上时调用会抛，忽略即可
+    }
   }
 
   private async star(item: EntryRow): Promise<void> {
@@ -110,34 +188,48 @@ export struct QuoteView {
         PageHead({
           eyebrow: 'Memory',
           title: '语录',
-          meta: this.chip === CHIP_EXCERPT
+          meta: this.excerptMode
             ? `${this.excerpts.length} 条 · 摘自书`
             : `${this.total} 句 · 已记`
         })
 
-        Scroll() {
-          Row() {
-            ForEach(QUOTE_CHIPS, (chip: string) => {
-              Text(chip)
-                .fontSize(11.5)
-                .fontColor(this.chip === chip ? C.paper : C.ink2)
-                .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                .borderRadius(S.pill)
-                .border({ width: 1, color: this.chip === chip ? C.ink : C.rule })
-                .backgroundColor(this.chip === chip ? C.ink : C.paper)
-                .margin({ right: 8 })
-                .onClick(() => this.pickChip(chip))
-            }, (chip: string) => chip)
+        Row() {
+          Scroll(this.chipScroller) {
+            Row() {
+              ForEach(QUOTE_CHIPS, (chip: string) => {
+                Text(chip)
+                  .fontSize(11.5)
+                  .fontColor(this.chip === chip && !this.excerptMode ? C.paper : C.ink2)
+                  .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                  .borderRadius(S.pill)
+                  .border({ width: 1, color: this.chip === chip && !this.excerptMode ? C.ink : C.rule })
+                  .backgroundColor(this.chip === chip && !this.excerptMode ? C.ink : C.paper)
+                  .margin({ right: 8 })
+                  .onClick(() => this.pickChip(chip))
+              }, (chip: string) => chip)
+            }
           }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .layoutWeight(1)
+
+          // 摘录是独立入口，固定在右侧不参与横滑；朱砂色区别于标签维度
+          Text(`摘录 ${this.excerptCount}`)
+            .fontSize(11.5)
+            .fontColor(this.excerptMode ? C.paper : C.cinnabar)
+            .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+            .borderRadius(S.pill)
+            .border({ width: 1, color: C.cinnabar })
+            .backgroundColor(this.excerptMode ? C.cinnabar : C.paper)
+            .margin({ left: 4 })
+            .onClick(() => this.toggleExcerpt())
         }
-        .scrollable(ScrollDirection.Horizontal)
-        .scrollBar(BarState.Off)
         .width('100%')
         .padding({ bottom: 18 })
 
-        Scroll() {
+        Scroll(this.listScroller) {
           Column() {
-            if (this.chip === CHIP_EXCERPT) {
+            if (this.excerptMode) {
               this.excerptList()
             } else if (this.entries.length === 0) {
               EmptyState({
@@ -158,7 +250,7 @@ export struct QuoteView {
                 `${item.id}|${item.favorite}|${item.content}|${item.source}|${item.url}|${item.tags}`)
             }
 
-            if (this.chip !== CHIP_EXCERPT) {
+            if (!this.excerptMode) {
               Button('＋　记下一句话 / 粘贴一条剪藏')
                 .fontSize(12)
                 .fontColor(C.ink3)
@@ -173,10 +265,22 @@ export struct QuoteView {
           }
           .width('100%')
           .padding({ bottom: S.contentBottom })
+          .translate({ x: this.paneOffset })
         }
         .width('100%')
         .layoutWeight(1)
         .scrollBar(BarState.Off)
+        // 左右滑动切换标签分类（全部 → 哲思 → 写作 …）。只认横向，竖向滚动不受影响
+        .gesture(
+          PanGesture({ direction: PanDirection.Horizontal, distance: 14 })
+            .onActionEnd((event: GestureEvent) => {
+              if (event.offsetX <= -SWIPE_MIN) {
+                this.swipeChip(1);
+              } else if (event.offsetX >= SWIPE_MIN) {
+                this.swipeChip(-1);
+              }
+            })
+        )
       }
       .width('100%')
       .height('100%')

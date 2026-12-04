@@ -22,6 +22,8 @@ export class C {
   static readonly darkText: string = '#F3EEE3';
   static readonly darkSub: string = '#9A9185';
   static readonly white: string = '#FFFFFF';
+  /** 弹层遮罩：半透明墨色，压暗底层但不全黑 */
+  static readonly mask: string = '#66000000';
 }
 
 /** 卡片 16–20、按钮胶囊 100（项目规则 5） */

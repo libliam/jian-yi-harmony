@@ -6,9 +6,11 @@
  */
 
 import { common } from '@kit.AbilityKit';
-import { C, S } from '../common/Theme';
+import { C, S, SERIF } from '../common/Theme';
 import { closeSettings } from '../common/Bus';
-import { isLockEnabled, setLockEnabled, hasBiometric } from '../common/AppLock';
+import {
+  isLockEnabled, setLockEnabled, hasBiometric, hasPin, setPin
+} from '../common/AppLock';
 import { exportAllData, ExportResult } from '../common/DataExport';
 import {
   isReviewEnabled, enableReview, disableReview, REVIEW_HOUR, REVIEW_MINUTE
@@ -18,15 +20,23 @@ import {
 export struct SettingsView {
   @State lockOn: boolean = false;
   @State biometricReady: boolean = false;
+  @State pinReady: boolean = false;
   @State reviewOn: boolean = false;
   @State hint: string = '';
   @State hintError: boolean = false;
+  // PIN 设置弹层：开启应用锁时必须先设密码，已开启时可修改
+  @State pinSheet: boolean = false;
+  @State pinChanging: boolean = false;
+  @State pinFirst: string = '';
+  @State pinSecond: string = '';
+  @State pinError: string = '';
 
   async aboutToAppear(): Promise<void> {
     this.biometricReady = hasBiometric();
     try {
       const ctx: common.Context = getContext(this) as common.Context;
       this.lockOn = await isLockEnabled(ctx);
+      this.pinReady = await hasPin(ctx);
       this.reviewOn = await isReviewEnabled(ctx);
     } catch (err) {
       // 读设置失败就保持默认关闭，不阻断页面
@@ -38,21 +48,89 @@ export struct SettingsView {
     this.hintError = error;
   }
 
-  /** 应用锁：开启前先确认设备录入了人脸 / 指纹，避免开了却解不开 */
+  /** 应用锁：开启时先设 PIN（指纹失败时的退路），关闭时直接关 */
   private async toggleLock(on: boolean): Promise<void> {
-    if (on && !this.biometricReady) {
+    if (on) {
+      if (!this.biometricReady) {
+        this.lockOn = false;
+        this.say('请先在系统设置里录入指纹或面容，再开启应用锁。', true);
+        return;
+      }
+      this.pinChanging = false;
+      this.pinFirst = '';
+      this.pinSecond = '';
+      this.pinError = '';
+      this.lockOn = true; // 让开关视觉跟随，取消时再弹回 false
+      this.pinSheet = true;
+      return; // 等 submitPin 成功再落开关，避免开了锁却没密码
+    }
+    try {
+      const ctx: common.Context = getContext(this) as common.Context;
+      await setLockEnabled(ctx, false);
       this.lockOn = false;
-      this.say('请先在系统设置里录入指纹或面容，再开启应用锁。', true);
+      this.say('应用锁已关闭。', false);
+    } catch (err) {
+      this.lockOn = true;
+      this.say('设置失败，请重试。', true);
+    }
+  }
+
+  /** 打开「修改解锁密码」弹层 */
+  private openPinChange(): void {
+    this.pinChanging = true;
+    this.pinFirst = '';
+    this.pinSecond = '';
+    this.pinError = '';
+    this.pinSheet = true;
+  }
+
+  private isSixDigits(s: string): boolean {
+    if (s.length !== 6) {
+      return false;
+    }
+    for (let i: number = 0; i < s.length; i++) {
+      const code: number = s.charCodeAt(i);
+      if (code < 48 || code > 57) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private lockSubtitle(): string {
+    if (!this.biometricReady) {
+      return '请先在系统设置里录入指纹或面容';
+    }
+    if (this.lockOn && this.pinReady) {
+      return '指纹 / 面容或密码都能解锁';
+    }
+    return '回到简忆时需要验证身份';
+  }
+
+  /** 校验并保存 PIN；新设时顺带开启应用锁 */
+  private async submitPin(): Promise<void> {
+    if (!this.isSixDigits(this.pinFirst)) {
+      this.pinError = '请输入 6 位数字';
+      return;
+    }
+    if (this.pinFirst !== this.pinSecond) {
+      this.pinError = '两次输入不一致';
       return;
     }
     try {
       const ctx: common.Context = getContext(this) as common.Context;
-      await setLockEnabled(ctx, on);
-      this.lockOn = on;
-      this.say(on ? '应用锁已开启，每次回到简忆都要验证。' : '应用锁已关闭。', false);
+      await setPin(ctx, this.pinFirst);
+      this.pinReady = true;
+      // 新设 PIN 时必须真正把锁开关写进 Preferences。
+      // 不能用 !this.lockOn 判断：toggleLock 里为了开关视觉跟随已经把它置 true 了。
+      if (!this.pinChanging) {
+        await setLockEnabled(ctx, true);
+        this.lockOn = true;
+      }
+      this.pinSheet = false;
+      this.say(this.pinChanging ? '解锁密码已更新。' : '应用锁已开启，指纹/面容或密码都能解锁。', false);
     } catch (err) {
-      this.lockOn = !on;
-      this.say('设置失败，请重试。', true);
+      this.pinError = '保存失败，请重试';
     }
   }
 
@@ -86,8 +164,108 @@ export struct SettingsView {
     }
   }
 
+  private digitsOnly(s: string): string {
+    let out: string = '';
+    for (let i: number = 0; i < s.length && out.length < 6; i++) {
+      const code: number = s.charCodeAt(i);
+      if (code >= 48 && code <= 57) {
+        out += s.charAt(i);
+      }
+    }
+    return out;
+  }
+
+  /** PIN 设置 / 修改弹层：浮在设置页之上，取消时把开启开关弹回 */
+  @Builder
+  PinSheet() {
+    Column() {
+      Column() {
+        Text(this.pinChanging ? '修改解锁密码' : '设置解锁密码')
+          .fontSize(16)
+          .fontFamily(SERIF)
+          .fontColor(C.ink)
+          .margin({ bottom: 8 })
+        Text('指纹 / 面容识别失败时可用它解锁，请记牢这 6 位数字。')
+          .fontSize(11)
+          .fontColor(C.ink3)
+          .textAlign(TextAlign.Center)
+          .margin({ bottom: 20 })
+
+        TextInput({ placeholder: '6 位数字', text: this.pinFirst })
+          .fontSize(14)
+          .fontColor(C.ink)
+          .backgroundColor(C.paper)
+          .border({ width: 1, color: C.rule })
+          .borderRadius(S.smallRadius)
+          .width('100%')
+          .height(44)
+          .onChange((v: string) => {
+            this.pinFirst = this.digitsOnly(v);
+            this.pinError = '';
+          })
+
+        TextInput({ placeholder: '再输入一次', text: this.pinSecond })
+          .fontSize(14)
+          .fontColor(C.ink)
+          .backgroundColor(C.paper)
+          .border({ width: 1, color: C.rule })
+          .borderRadius(S.smallRadius)
+          .width('100%')
+          .height(44)
+          .margin({ top: 12 })
+          .onChange((v: string) => {
+            this.pinSecond = this.digitsOnly(v);
+            this.pinError = '';
+          })
+
+        if (this.pinError.length > 0) {
+          Text(this.pinError)
+            .fontSize(11)
+            .fontColor(C.cinnabar)
+            .margin({ top: 10 })
+        }
+
+        Row() {
+          Button('取消')
+            .fontSize(13)
+            .fontColor(C.ink2)
+            .backgroundColor(C.paper3)
+            .borderRadius(S.pill)
+            .layoutWeight(1)
+            .height(42)
+            .margin({ right: 8 })
+            .onClick(() => {
+              this.pinSheet = false;
+              if (!this.pinChanging) {
+                this.lockOn = false;
+              }
+            })
+          Button('确定')
+            .fontSize(13)
+            .fontColor(C.paper)
+            .backgroundColor(C.ink)
+            .borderRadius(S.pill)
+            .layoutWeight(1)
+            .height(42)
+            .onClick(() => this.submitPin())
+        }
+        .margin({ top: 22 })
+      }
+      .width('86%')
+      .padding(22)
+      .borderRadius(S.cardRadius)
+      .backgroundColor(C.paper2)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(C.mask)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+  }
+
   build() {
-    Scroll() {
+    Stack() {
+      Scroll() {
       Column() {
         Row() {
           Text('‹ 返回')
@@ -113,10 +291,10 @@ export struct SettingsView {
 
         Row() {
           Column() {
-            Text('应用锁（指纹 / 面容）')
+            Text('应用锁（指纹 / 面容 / 密码）')
               .fontSize(12)
               .fontColor(C.ink2)
-            Text(this.biometricReady ? '回到简忆时需要验证身份' : '请先在系统设置里录入指纹或面容')
+            Text(this.lockSubtitle())
               .fontSize(10.5)
               .fontColor(C.ink3)
               .margin({ top: 5 })
@@ -137,6 +315,25 @@ export struct SettingsView {
         .backgroundColor(C.paper2)
         .border({ width: 1, color: C.ruleSoft })
         .alignItems(VerticalAlign.Center)
+
+        if (this.lockOn && this.pinReady) {
+          Row() {
+            Text('修改解锁密码')
+              .fontSize(12)
+              .fontColor(C.ink2)
+            Blank()
+            Text('›')
+              .fontSize(18)
+              .fontColor(C.ink3)
+          }
+          .width('100%')
+          .padding(14)
+          .margin({ top: 8 })
+          .borderRadius(14)
+          .backgroundColor(C.paper2)
+          .border({ width: 1, color: C.ruleSoft })
+          .onClick(() => this.openPinChange())
+        }
 
         Text('数据')
           .fontSize(10.5)
@@ -223,5 +420,12 @@ export struct SettingsView {
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Off)
+
+      if (this.pinSheet) {
+        this.PinSheet()
+      }
+    }
+    .width('100%')
+    .height('100%')
   }
 }

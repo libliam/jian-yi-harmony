@@ -26,7 +26,8 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { sheetWantAgent } from './NotifyLaunch';
 import { listTodos } from '../db/TodoRepo';
-import { TodoRow, TodoBucket, HabitPeriod } from '../db/Models';
+import { TodoRow, TodoBucket, HabitPeriod, PlanRuleType } from '../db/Models';
+import { parseRemindTimes } from '../db/PlanRuleRepo';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'BizReminder';
@@ -264,4 +265,106 @@ export async function publishEventReminder(
   } catch (err) {
     logError('publishEventReminder', err as BusinessError);
   }
+}
+
+/**
+ * 重复提醒的系统通知（为 AGC 代理提醒预留，保存 / 编辑规则时调用）。
+ *
+ * 一条规则展开成未来 14 天的命中日，每个命中日的每个提醒时刻各发一条 CALENDAR：
+ * 全天规则用 remindAt 里的多个时刻（09:00,12:00,18:00），非全天只有一个。
+ * 当前 AGC 未开通，publishReminder 会失败（1700002），本函数内部消化、绝不阻断写库；
+ * AGC 开通后不用改调用方，规则会自动开始发通知。
+ */
+export async function syncPlanRuleReminders(
+  context: common.Context,
+  ruleId: string,
+  title: string,
+  ruleType: PlanRuleType,
+  days: string,
+  remindAt: string | null
+): Promise<void> {
+  const key: string = `rule_rem_${ruleId}`;
+  try {
+    const p: preferences.Preferences = await pref(context);
+    const stored: preferences.ValueType = p.getSync(key, '');
+    const oldText: string = stored === null || stored === undefined ? '' : String(stored);
+    if (oldText.length > 0) {
+      const oldIds: string[] = oldText.split(',');
+      for (let i: number = 0; i < oldIds.length; i++) {
+        await cancelQuietly(Number(oldIds[i]));
+      }
+    }
+    await p.delete(key);
+    await p.flush();
+
+    const times: string[] = parseRemindTimes(remindAt);
+    if (times.length === 0 || !notificationEnabled()) {
+      return;
+    }
+    const dayKeys: number[] = [];
+    const raw: string[] = days.split(',');
+    for (let i: number = 0; i < raw.length; i++) {
+      const n: number = Number(raw[i]);
+      if (!Number.isNaN(n) && n >= 1 && n <= 31) {
+        dayKeys.push(n);
+      }
+    }
+    if (dayKeys.length === 0) {
+      return;
+    }
+
+    const published: number[] = [];
+    const start: Date = new Date();
+    start.setHours(0, 0, 0, 0);
+    const now: number = Date.now();
+    for (let offset: number = 0; offset < 14; offset++) {
+      const d: Date = new Date(start.getTime());
+      d.setDate(start.getDate() + offset);
+      const wd: number = d.getDay();
+      const keyOfDay: number = ruleType === PlanRuleType.MonthDays
+        ? d.getDate() : (wd === 0 ? 7 : wd);
+      if (dayKeys.indexOf(keyOfDay) < 0) {
+        continue;
+      }
+      for (let t: number = 0; t < times.length; t++) {
+        const hm: number[] | null = parseHM(times[t]);
+        if (hm === null) {
+          continue;
+        }
+        const fire: Date = new Date(d.getFullYear(), d.getMonth(), d.getDate(), hm[0], hm[1], 0, 0);
+        if (fire.getTime() <= now) {
+          continue;
+        }
+        const dateTime: reminderAgentManager.LocalDateTime = {
+          year: fire.getFullYear(),
+          month: fire.getMonth() + 1,
+          day: fire.getDate(),
+          hour: fire.getHours(),
+          minute: fire.getMinutes(),
+          second: 0
+        };
+        const req: reminderAgentManager.ReminderRequestCalendar = {
+          reminderType: reminderAgentManager.ReminderType.REMINDER_TYPE_CALENDAR,
+          dateTime: dateTime,
+          title: title,
+          content: '今天的重复提醒',
+          expiredContent: title,
+          notificationId: notificationIdOf(`${ruleId}|${times[t]}|${offset}`, 37)
+        };
+        const id: number = await reminderAgentManager.publishReminder(req);
+        published.push(id);
+      }
+    }
+    if (published.length > 0) {
+      await p.put(key, published.join(','));
+      await p.flush();
+    }
+  } catch (err) {
+    logError('syncPlanRuleReminders', err as BusinessError);
+  }
+}
+
+/** 删除重复提醒规则时取消它的全部系统通知。函数永不抛错。 */
+export async function cancelPlanRuleReminders(context: common.Context, ruleId: string): Promise<void> {
+  await cancelByKey(context, `rule_rem_${ruleId}`);
 }

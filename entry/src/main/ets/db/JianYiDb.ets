@@ -19,7 +19,7 @@ const META_PREF: string = 'jianyi_meta';
 const ENC_FLAG_KEY: string = 'db_encrypted_v1';
 
 /** 每次改表结构，版本号 +1，并在 migrate() 里追加一段；禁止直接改建表语句 */
-const DB_VERSION: number = 3;
+const DB_VERSION: number = 4;
 
 /**
  * 建表语句
@@ -187,6 +187,32 @@ const DDL_V3: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_excerpt_alive ON excerpt(deleted_at)`
 ];
 
+/**
+ * v4：重复提醒规则（计划页）。
+ *
+ * 与 event 分开存：event 是「某天某时段做一次」，plan_rule 是「每月几号 / 每周几重复」。
+ * 一条规则在查询时按日期展开成若干「某天要做」，不落每一行——否则改一次规则要改几十行。
+ *
+ * - days 用逗号分隔数字串：month_days 存 1-31，week_days 存 1-7（1=周一，7=周日）；
+ *   存字符串而不是另开子表，是因为规则条目数很少，一次查询全捞回在内存里展开更简单。
+ * - all_day 为 1 时全天提醒，为 0 时配 remind_at（'HH:mm'）在指定时刻提醒。
+ *   本次 UI 只做全天，时刻字段先留着，接系统通知时直接用。
+ */
+const DDL_V4: string[] = [
+  `CREATE TABLE IF NOT EXISTS plan_rule (
+    id          TEXT PRIMARY KEY,
+    title       TEXT NOT NULL,
+    rule_type   TEXT NOT NULL CHECK (rule_type IN ('month_days','week_days')),
+    days        TEXT NOT NULL,
+    all_day     INTEGER NOT NULL DEFAULT 1,
+    remind_at   TEXT,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    deleted_at  INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_plan_rule_alive ON plan_rule(deleted_at)`
+];
+
 /** 全局单例：整个应用只开一个 RdbStore，重复打开会锁库 */
 let store: relationalStore.RdbStore | null = null;
 /**
@@ -324,6 +350,20 @@ async function migrate(s: relationalStore.RdbStore): Promise<void> {
       s.rollBack();
       const e = err as BusinessError;
       throw new Error(`数据库迁移到 v3 失败：${e.message}`);
+    }
+  }
+
+  if (current < 4) {
+    s.beginTransaction();
+    try {
+      for (const sql of DDL_V4) {
+        await s.executeSql(sql);
+      }
+      s.commit();
+    } catch (err) {
+      s.rollBack();
+      const e = err as BusinessError;
+      throw new Error(`数据库迁移到 v4 失败：${e.message}`);
     }
   }
 

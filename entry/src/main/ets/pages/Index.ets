@@ -11,6 +11,7 @@
 
 import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { initDb } from '../db/JianYiDb';
 import { clearDemoDataIfNeeded, seedDemoDataIfEmpty, seedGrowthIfEmpty } from '../db/Seed';
 import {
@@ -18,7 +19,7 @@ import {
   switchTab, openSheet, closeSheet
 } from '../common/Bus';
 import { takeNotifySheet, tabForNotifySheet } from '../common/NotifyLaunch';
-import { isLockEnabled, isLocked, lock, repairLegacyLock } from '../common/AppLock';
+import { isLockEnabled, isLocked, lock, repairLegacyLock, repairStuckLock } from '../common/AppLock';
 import { openLock } from '../common/Bus';
 import { C, S, SERIF } from '../common/Theme';
 import { TodayView } from '../view/TodayView';
@@ -78,12 +79,15 @@ struct Index {
       // 一次性修复旧版锁死问题：升级后先把旧锁关掉，用户进来后可重新开启
       try {
         await repairLegacyLock(context);
+        await repairStuckLock(context);
       } catch (fixErr) {
         // 修复失败不阻断
       }
       // 冷启动应用锁：开关开着就先锁上，onPageShow 会据此压入锁屏页
       try {
-        if (await isLockEnabled(context)) {
+        const lockEnabled: boolean = await isLockEnabled(context);
+        hilog.info(0x0000, 'JianYiAuth', 'cold start lockEnabled=%{public}d', lockEnabled ? 1 : 0);
+        if (lockEnabled) {
           lock();
           // 冷启动时 onPageShow 可能已先跑完（当时 ready=false），这里补一次压栈。
           // openLock 内部有 lockShown 去重，若 onPageShow 已压过不会重复。

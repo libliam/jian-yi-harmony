@@ -14,8 +14,15 @@ import { addMood } from '../db/MoodRepo';
 import { addHabit, getHabit, updateHabit } from '../db/HabitRepo';
 import { addEvent, getEvent, updateEvent } from '../db/EventRepo';
 import { addGrowth } from '../db/GrowthRepo';
-import { EntryType, TodoRow, HabitRow, EventRow, TodoBucket, Priority, HabitPeriod } from '../db/Models';
-import { syncTodoSummaryReminder, syncHabitReminder, publishEventReminder } from '../common/BizReminder';
+import { addPlanRule, getPlanRule, updatePlanRule, parseRemindTimes } from '../db/PlanRuleRepo';
+import {
+  EntryType, TodoRow, HabitRow, EventRow, PlanRuleRow, PlanRuleType,
+  TodoBucket, Priority, HabitPeriod
+} from '../db/Models';
+import {
+  syncTodoSummaryReminder, syncHabitReminder, publishEventReminder,
+  syncPlanRuleReminders
+} from '../common/BizReminder';
 import {
   GROWTH_CATEGORIES, GROWTH_UNCATEGORIZED, guessCategory, parseAmount,
   categoryForDb, GrowthAmount
@@ -29,6 +36,13 @@ const TAG_OPTIONS: string[] = ['哲思', '写作', '生活', '工作'];
 const BUCKET_OPTIONS: string[] = ['今天', '长期'];
 const PRIORITY_OPTIONS: string[] = ['低', '中', '高'];
 const PERIOD_OPTIONS: string[] = ['每天', '每周'];
+const RULE_TYPE_OPTIONS: string[] = ['每月几号', '每周几'];
+const WEEK_LABELS: string[] = ['一', '二', '三', '四', '五', '六', '日'];
+const MONTH_DAYS: number[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+  16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31];
+/** 全天事项可选提醒时刻：多选，全不勾则只作全天安排展示 */
+const RULE_TIME_OPTIONS: string[] = ['06:00', '08:00', '09:00', '12:00', '14:00', '18:00', '20:00', '22:00'];
+const DEFAULT_RULE_TIMES: string[] = ['09:00', '12:00', '18:00'];
 /** 时间滚轮高度；长期待办不设截止时间但占同样高度，避免切换时弹层高度突变 */
 const WHEEL_HEIGHT: number = 150;
 
@@ -44,6 +58,22 @@ interface ChipGroup {
   options: string[];
   current: string;
   kind: string;
+}
+
+/** 日期多选 chip 组：按引用传，选中数组变了才会重画（AGENTS.md 3.10） */
+interface DayChipGroup {
+  options: number[];
+  selected: number[];
+  kind: string;
+  labels: string[];
+}
+
+/** rulePayload 的返回值：组装好的规则字段 */
+interface RulePayload {
+  ruleType: PlanRuleType;
+  days: string;
+  allDay: number;
+  remindAt: string | null;
 }
 
 @Component
@@ -70,6 +100,13 @@ export struct QuickSheet {
   @State editLoaded: boolean = true;
   /** 编辑日程时记录原日期；空串 = 新建 */
   @State editEventDate: string = '';
+  /** 重复提醒规则：类型、选中的日期号（每月 1-31 或每周 1-7）、全天开关 */
+  @State ruleType: string = '每月几号';
+  @State ruleMonthDays: number[] = [];
+  @State ruleWeekDays: number[] = [];
+  @State ruleAllDay: boolean = true;
+  /** 全天事项的提醒时刻（可多选）；非全天时忽略，用 clockHour/clockMinute */
+  @State ruleTimes: string[] = [];
   /**
    * 表单区最大高度（vp）。不写死数字：按弹层所在页面高度算，扣掉把手、底部按钮区与内边距，
    * 保证「保存」按钮永远留在屏幕内，不需要往下滑（滑的时候容易误滚时间滚轮）。
@@ -157,6 +194,36 @@ export struct QuickSheet {
         this.clockMinute = d.getMinutes();
         this.editEventDate = row.date;
       }
+    } else if (this.sheetType === 'plan_rule') {
+      const row: PlanRuleRow | null = await getPlanRule(this.editId);
+      if (row !== null) {
+        this.content = row.title;
+        this.ruleType = row.ruleType === PlanRuleType.WeekDays ? '每周几' : '每月几号';
+        const nums: string[] = row.days.split(',');
+        const parsed: number[] = [];
+        for (let i: number = 0; i < nums.length; i++) {
+          const n: number = Number(nums[i]);
+          if (!Number.isNaN(n) && n > 0) {
+            parsed.push(n);
+          }
+        }
+        if (row.ruleType === PlanRuleType.WeekDays) {
+          this.ruleWeekDays = parsed;
+        } else {
+          this.ruleMonthDays = parsed;
+        }
+        this.ruleAllDay = row.allDay === 1;
+        const times: string[] = parseRemindTimes(row.remindAt);
+        if (row.allDay === 1) {
+          this.ruleTimes = times.slice();
+        } else if (times.length > 0) {
+          const parts: string[] = times[0].split(':');
+          if (parts.length === 2) {
+            this.clockHour = Number(parts[0]);
+            this.clockMinute = Number(parts[1]);
+          }
+        }
+      }
     }
     this.editLoaded = true;
   }
@@ -180,6 +247,11 @@ export struct QuickSheet {
     this.growthTagTouched = false;
     this.amountHint = '';
     this.editEventDate = '';
+    this.ruleType = '每月几号';
+    this.ruleMonthDays = [];
+    this.ruleWeekDays = [];
+    this.ruleAllDay = true;
+    this.ruleTimes = DEFAULT_RULE_TIMES.slice();
   }
 
   private pick(kind: string, value: string): void {
@@ -198,7 +270,52 @@ export struct QuickSheet {
     } else if (kind === 'category') {
       this.growthTag = value;
       this.growthTagTouched = true;
+    } else if (kind === 'rule_type') {
+      this.ruleType = value;
     }
+  }
+
+  /** 切换某一天的选中状态；每月 / 每周各自记一份，切类型时来回不丢 */
+  private toggleRuleDay(day: number): void {
+    const isWeek: boolean = this.ruleType === '每周几';
+    const source: number[] = isWeek ? this.ruleWeekDays : this.ruleMonthDays;
+    const next: number[] = [];
+    let found: boolean = false;
+    for (let i: number = 0; i < source.length; i++) {
+      if (source[i] === day) {
+        found = true;
+      } else {
+        next.push(source[i]);
+      }
+    }
+    if (!found) {
+      next.push(day);
+    }
+    next.sort((a: number, b: number) => a - b);
+    if (isWeek) {
+      this.ruleWeekDays = next;
+    } else {
+      this.ruleMonthDays = next;
+    }
+    this.tip = '';
+  }
+
+  /** 切换全天事项的某个提醒时刻；一个都不选也可以（纯全天安排） */
+  private toggleRuleTime(time: string): void {
+    const next: string[] = [];
+    let found: boolean = false;
+    for (let i: number = 0; i < this.ruleTimes.length; i++) {
+      if (this.ruleTimes[i] === time) {
+        found = true;
+      } else {
+        next.push(this.ruleTimes[i]);
+      }
+    }
+    if (!found) {
+      next.push(time);
+    }
+    next.sort();
+    this.ruleTimes = next;
   }
 
   private async save(): Promise<void> {
@@ -210,7 +327,10 @@ export struct QuickSheet {
 
     // 编辑模式：改已有记录，提醒跟着重算（先取消再重发都在 BizReminder 内处理）
     if (this.editId.length > 0) {
-      await this.saveEdit(text);
+      const ok: boolean = await this.saveEdit(text);
+      if (!ok) {
+        return;
+      }
       bumpRevision();
       closeSheet();
       return;
@@ -266,13 +386,24 @@ export struct QuickSheet {
       await addGrowth(text, today(), categoryForDb(this.growthTag),
         amount === null ? null : amount.amount,
         amount === null ? null : amount.unit);
+    } else if (this.sheetType === 'plan_rule') {
+      const built: RulePayload | null = this.rulePayload();
+      if (built === null) {
+        return;
+      }
+      const ruleId: string = await addPlanRule(text, built.ruleType, built.days, built.allDay, built.remindAt);
+      // AGC 未开通时这里会静默失败（见 BizReminder 头注释），开通后无需改调用方
+      syncPlanRuleReminders(getContext(this) as common.Context,
+        ruleId, text, built.ruleType, built.days, built.remindAt).catch(() => {
+      });
     }
 
     bumpRevision();
     closeSheet();
   }
 
-  private async saveEdit(text: string): Promise<void> {
+  /** 返回 false 表示校验没过、调用方不要关弹层（目前只有重复提醒会校验失败） */
+  private async saveEdit(text: string): Promise<boolean> {
     const context: common.Context = getContext(this) as common.Context;
     if (this.sheetType === 'task') {
       const b: TodoBucket = this.bucket === '长期' ? TodoBucket.Later : TodoBucket.Today;
@@ -301,7 +432,45 @@ export struct QuickSheet {
       await updateEvent(this.editId, text, date, startAt);
       publishEventReminder(context, this.editId, text, startAt).catch(() => {
       });
+    } else if (this.sheetType === 'plan_rule') {
+      const built: RulePayload | null = this.rulePayload();
+      if (built === null) {
+        return false;
+      }
+      await updatePlanRule(this.editId, text, built.ruleType, built.days, built.allDay, built.remindAt);
+      syncPlanRuleReminders(context,
+        this.editId, text, built.ruleType, built.days, built.remindAt).catch(() => {
+      });
     }
+    return true;
+  }
+
+  /** 校验并组装规则字段；没选日期或时刻非法时给提示并返回 null */
+  private rulePayload(): RulePayload | null {
+    const isWeek: boolean = this.ruleType === '每周几';
+    const days: number[] = isWeek ? this.ruleWeekDays : this.ruleMonthDays;
+    if (days.length === 0) {
+      this.tip = isWeek ? '选一下每周的哪几天' : '选一下每月的哪几天';
+      return null;
+    }
+    let daysText: string = '';
+    for (let i: number = 0; i < days.length; i++) {
+      daysText += i === 0 ? `${days[i]}` : `,${days[i]}`;
+    }
+    let remindAt: string | null = null;
+    if (this.ruleAllDay) {
+      if (this.ruleTimes.length > 0) {
+        remindAt = this.ruleTimes.join(',');
+      }
+    } else {
+      remindAt = `${pad2(this.clockHour)}:${pad2(this.clockMinute)}`;
+    }
+    return {
+      ruleType: isWeek ? PlanRuleType.WeekDays : PlanRuleType.MonthDays,
+      days: daysText,
+      allDay: this.ruleAllDay ? 1 : 0,
+      remindAt: remindAt
+    };
   }
 
   /** 表单里显示的日期：编辑用记录原日期，新建用计划页选中日（否则今天） */
@@ -577,8 +746,50 @@ export struct QuickSheet {
       this.timeWheel('event')
     }
 
+    if (this.sheetType === 'plan_rule') {
+      this.fieldLabel('重复方式')
+      this.miniChips({ options: RULE_TYPE_OPTIONS, current: this.ruleType, kind: 'rule_type' })
+      this.fieldLabel(this.ruleType === '每周几' ? '每周哪几天' : '每月哪几天')
+      if (this.ruleType === '每周几') {
+        this.dayChips({
+          options: [1, 2, 3, 4, 5, 6, 7], selected: this.ruleWeekDays,
+          kind: 'week', labels: WEEK_LABELS
+        })
+      } else {
+        this.dayChips({
+          options: MONTH_DAYS, selected: this.ruleMonthDays,
+          kind: 'month', labels: []
+        })
+      }
+      this.fieldLabel('提醒时间')
+      Row() {
+        Text('全天')
+          .fontSize(12)
+          .fontColor(this.ruleAllDay ? C.ink : C.ink3)
+        Toggle({ type: ToggleType.Switch, isOn: this.ruleAllDay })
+          .selectedColor(C.ink)
+          .onChange((on: boolean) => {
+            this.ruleAllDay = on;
+          })
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.SpaceBetween)
+      .padding({ bottom: 4 })
+      if (!this.ruleAllDay) {
+        this.timeWheel('rule')
+      } else {
+        Text('提醒时刻（可多选，不选就只作全天安排）')
+          .fontSize(10)
+          .fontColor(C.ink3)
+          .margin({ top: 6, bottom: 8 })
+          .alignSelf(ItemAlign.Start)
+        this.timeChips()
+      }
+    }
+
     this.fieldLabel(this.sheetType === 'habit' ? '习惯名称' :
       this.sheetType === 'event' ? '安排什么' :
+        this.sheetType === 'plan_rule' ? '提醒做什么' :
         this.sheetType === 'task' ? '要做的事' :
           this.sheetType === 'growth' ? '哪一点比昨天好' : '内容')
 
@@ -717,7 +928,49 @@ export struct QuickSheet {
     .width('100%')
   }
 
-  /** 系统时间滚轮。target 是静态字面量（'task'/'habit'/'event'），按值传参不会失效 */
+  /** 日期多选 chip：一组数字，选中态由 selected 数组决定，key 带选中状态才重画 */
+  @Builder
+  dayChips(group: DayChipGroup) {
+    Flex({ wrap: FlexWrap.Wrap }) {
+      ForEach(group.options, (opt: number) => {
+        Text(group.kind === 'week' && opt >= 1 && opt <= 7 ? group.labels[opt - 1] : `${opt}`)
+          .fontSize(11)
+          .fontColor(group.selected.indexOf(opt) >= 0 ? C.paper : C.ink2)
+          .width(group.kind === 'week' ? 38 : 34)
+          .height(30)
+          .textAlign(TextAlign.Center)
+          .borderRadius(S.smallRadius)
+          .border({ width: 1, color: group.selected.indexOf(opt) >= 0 ? C.ink : C.rule })
+          .backgroundColor(group.selected.indexOf(opt) >= 0 ? C.ink : C.paper)
+          .margin({ right: 7, bottom: 8 })
+          .onClick(() => this.toggleRuleDay(opt))
+      }, (opt: number) => `${group.kind}|${opt}|${group.selected.indexOf(opt) >= 0}`)
+    }
+    .width('100%')
+  }
+
+  /** 全天事项的提醒时刻多选 chip（key 带选中态，保证点击后重画） */
+  @Builder
+  timeChips() {
+    Flex({ wrap: FlexWrap.Wrap }) {
+      ForEach(RULE_TIME_OPTIONS, (opt: string) => {
+        Text(opt)
+          .fontSize(11)
+          .fontColor(this.ruleTimes.indexOf(opt) >= 0 ? C.paper : C.ink2)
+          .width(50)
+          .height(30)
+          .textAlign(TextAlign.Center)
+          .borderRadius(S.smallRadius)
+          .border({ width: 1, color: this.ruleTimes.indexOf(opt) >= 0 ? C.ink : C.rule })
+          .backgroundColor(this.ruleTimes.indexOf(opt) >= 0 ? C.ink : C.paper)
+          .margin({ right: 7, bottom: 8 })
+          .onClick(() => this.toggleRuleTime(opt))
+      }, (opt: string) => `${opt}|${this.ruleTimes.indexOf(opt) >= 0}`)
+    }
+    .width('100%')
+  }
+
+  /** 系统时间滚轮。target 是静态字面量（'task'/'habit'/'event'/'rule'），按值传参不会失效 */
   @Builder
   timeWheel(target: string) {
     TimePicker({
@@ -754,6 +1007,9 @@ export struct QuickSheet {
       if (this.sheetType === 'event') {
         return '编辑安排';
       }
+      if (this.sheetType === 'plan_rule') {
+        return '编辑提醒';
+      }
     }
     if (this.sheetType === 'quote') {
       return '记下一点东西';
@@ -773,6 +1029,9 @@ export struct QuickSheet {
     if (this.sheetType === 'growth') {
       return '记一点微光';
     }
+    if (this.sheetType === 'plan_rule') {
+      return '新建重复提醒';
+    }
     return '加一段安排';
   }
 
@@ -786,6 +1045,9 @@ export struct QuickSheet {
       }
       if (this.sheetType === 'event') {
         return '换到别的时间点';
+      }
+      if (this.sheetType === 'plan_rule') {
+        return '重复的日子和提醒时间都能改';
       }
     }
     if (this.sheetType === 'quote') {
@@ -805,6 +1067,9 @@ export struct QuickSheet {
     }
     if (this.sheetType === 'growth') {
       return '不管多小的事都算，不选分类也能存';
+    }
+    if (this.sheetType === 'plan_rule') {
+      return '定好日子，到点表里就会出现';
     }
     return '把这段时间留给它';
   }
@@ -846,6 +1111,9 @@ export struct QuickSheet {
     }
     if (this.sheetType === 'growth') {
       return '比如：中午没刷短视频，去走了二十分钟';
+    }
+    if (this.sheetType === 'plan_rule') {
+      return '比如：整理这周的开销';
     }
     return '比如：产品评审会';
   }

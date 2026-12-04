@@ -5,12 +5,13 @@
  * 今日心情、周心情柱、今日安排，全部来自各个仓库，没有一份硬编码。
  */
 
-import { TodoRow, HabitRow, MoodRow, EventRow, TodoBucket } from '../db/Models';
+import { TodoRow, HabitRow, MoodRow, EventRow, PlanRuleRow, TodoBucket } from '../db/Models';
 import { todayBrief, countTodos, TodoStat } from '../db/TodoRepo';
 import { listHabits, listDoneDates, habitStreak } from '../db/HabitRepo';
 import { latestMood, listMoods, addMood } from '../db/MoodRepo';
 import { listEventsByDate } from '../db/EventRepo';
-import { bumpRevision, switchTab, openSub, openSheet } from '../common/Bus';
+import { listPlanRules, ruleHits, parseRemindTimes } from '../db/PlanRuleRepo';
+import { bumpRevision, switchTab, openSub, openSheet, setPlanDate } from '../common/Bus';
 import { C, S, SERIF, MOOD_LABELS, priorityColor } from '../common/Theme';
 import {
   DayCell, today, todayBig, monthLabel, weekdayLabel, yearLabel,
@@ -36,6 +37,8 @@ export struct TodayView {
   @State moodLevel: number = 0;
   @State weekMoods: number[] = [0, 0, 0, 0, 0, 0, 0];
   @State events: EventRow[] = [];
+  /** 今天命中的重复提醒（含全天多时刻）；打开 App 就能看到，不依赖系统通知权限 */
+  @State ruleNotices: PlanRuleRow[] = [];
 
   async aboutToAppear(): Promise<void> {
     await this.load();
@@ -88,12 +91,44 @@ export struct TodayView {
     this.weekMoods = bars;
 
     this.events = await listEventsByDate(day);
+
+    const notices: PlanRuleRow[] = [];
+    const rules: PlanRuleRow[] = await listPlanRules();
+    for (let i: number = 0; i < rules.length; i++) {
+      if (ruleHits(rules[i], day)) {
+        notices.push(rules[i]);
+      }
+    }
+    this.ruleNotices = notices;
   }
 
   private async pickMood(level: number): Promise<void> {
     await addMood(today(), level, null, null);
     bumpRevision();
     await this.load();
+  }
+
+  /** 重复提醒在今日页的左侧标签：全天显示「全天」，否则显示第一个时刻 */
+  private ruleLabel(r: PlanRuleRow): string {
+    if (r.allDay === 1) {
+      return '全天';
+    }
+    const times: string[] = parseRemindTimes(r.remindAt);
+    return times.length > 0 ? times[0] : '定时';
+  }
+
+  /** 重复提醒的副标题：全天的列出所有提醒时刻，并提示通知要等 AGC 开通 */
+  private ruleDetail(r: PlanRuleRow): string {
+    const times: string[] = parseRemindTimes(r.remindAt);
+    if (r.allDay === 1) {
+      return times.length > 0 ? `提醒 ${times.join(' / ')}` : '全天安排';
+    }
+    return r.ruleType === 'week_days' ? '每周重复' : `每月 ${r.days.split(',').join('、')} 号`;
+  }
+
+  private openPlanToday(): void {
+    setPlanDate(today());
+    switchTab(4); // TABS 第 5 项 = 计划页
   }
 
   private greeting(): string {
@@ -196,6 +231,55 @@ export struct TodayView {
         }
         .width('100%')
         .margin({ top: 26, bottom: 14 })
+
+        // 今天命中的重复提醒：应用内提示，不依赖系统通知（AGC 未开通也能看见）
+        if (this.ruleNotices.length > 0) {
+          Column() {
+            Row() {
+              Text('今天的重复提醒')
+                .fontSize(11)
+                .fontColor(C.ink2)
+              Blank()
+              Text('去计划页 →')
+                .fontSize(10.5)
+                .fontColor(C.ink3)
+                .onClick(() => this.openPlanToday())
+            }
+            .width('100%')
+            .onClick(() => this.openPlanToday())
+
+            ForEach(this.ruleNotices, (r: PlanRuleRow) => {
+              Row() {
+                Text(this.ruleLabel(r))
+                  .fontSize(10.5)
+                  .fontColor(C.ink3)
+                  .width(46)
+                  .align(Alignment.Start)
+                Column() {
+                  Text(r.title)
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(C.ink)
+                  Text(this.ruleDetail(r))
+                    .fontSize(10.5)
+                    .fontColor(C.ink3)
+                    .margin({ top: 4 })
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+              }
+              .width('100%')
+              .padding({ top: 10, bottom: 10 })
+              .onClick(() => this.openPlanToday())
+            }, (r: PlanRuleRow) =>
+              `${r.id}|${r.title}|${r.days}|${r.allDay}|${r.remindAt === null ? '' : r.remindAt}`)
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 12, bottom: 6 })
+          .borderRadius(S.cardRadius)
+          .backgroundColor(C.paper2)
+          .margin({ bottom: 18 })
+        }
 
         if (this.events.length === 0) {
           Column() {

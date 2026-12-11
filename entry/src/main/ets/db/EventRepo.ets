@@ -90,18 +90,21 @@ export async function getEvent(id: string): Promise<EventRow | null> {
   return row;
 }
 
-/** 编辑：内容 / 日期 / 开始时间；日期变了提醒跟着重算（调用方负责先取消再重发） */
+/** 编辑：内容 / 日期 / 开始与结束时间；日期变了提醒跟着重算（调用方负责先取消再重发） */
 export async function updateEvent(
   id: string,
   title: string,
   date: string,
-  startAt: number
+  startAt: number,
+  endAt: number | null
 ): Promise<void> {
   const now: number = Date.now();
   const row: relationalStore.ValuesBucket = {
     'title': title,
     'date': date,
     'start_at': startAt,
+    // 必须显式写 null：用户在弹层里关掉「结束时间」时要把旧值清掉
+    'end_at': endAt,
     'updated_at': now
   };
   const predicates = new relationalStore.RdbPredicates(TABLE);

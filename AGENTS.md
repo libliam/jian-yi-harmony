@@ -29,13 +29,13 @@
 | 平台 | HarmonyOS NEXT，`compatibleSdkVersion 6.1.1(24)`，`targetSdkVersion 26.0.1` |
 | 编译 | DevEco Studio 5.0+；本机装有 DevEco Studio 26 + `devecocli`，Agent 可 `devecocli build` 真编译（2026-11-16 起可用，见 3.9 附注） |
 | 入口 Ability | `entry/src/main/ets/entryability/EntryAbility.ets` → `loadContent('pages/Index')` |
-| 页面注册 | `entry/src/main/resources/base/profile/main_pages.json`（4 个页面，Index 第一为启动页） |
+| 页面注册 | `entry/src/main/resources/base/profile/main_pages.json`（**7 个 `@Entry` 页面**，Index 第一为启动页） |
 | 主页面 | `entry/src/main/ets/pages/Index.ets`（页面栈底） |
-| 独立页面 | `pages/SearchPage.ets`（搜索）、`pages/SubPage.ets`（习惯/心情/摘录/阅读）、`pages/GrowthPage.ets`（微光回顾） |
+| 独立页面 | `pages/SearchPage.ets`（搜索）、`pages/SubPage.ets`（习惯/心情/摘录/阅读）、`pages/GrowthPage.ets`（微光回顾）、`pages/ReaderPage.ets`（阅读）、`pages/LockPage.ets`（应用锁）、`pages/SettingsPage.ets`（设置） |
 | 五个主视图 | `view/TodayView / QuoteView / TodoView / ReaderView / PlanView` |
 | 全局弹层 | `view/QuickSheet`（录入），在 Index / SubPage / GrowthPage 各渲染一份，靠 `uiSheet` 控制 |
 | 状态总线 | `common/Bus.ets`，AppStorage：`dbRevision` 与 `uiTab/uiTodoPane/uiSheet/uiSub/uiQuoteId/uiPlanDate`；`bumpRevision()` 是全局刷新总线，各视图 `@Watch('onRev')` 重拉；导航动作走 `UIContext.getRouter()` |
-| 数据层 | `entry/src/main/ets/db/`，SQLite `databases/jianyi.db`，DB v2：9 张表 + 9 个仓库 + `Seed.ets` 示例数据 |
+| 数据层 | `entry/src/main/ets/db/`，SQLite `databases/jianyi.db`，**DB v4：11 张表 + 11 个仓库**（含 `plan_rule` / `PlanRuleRepo`，见 3.29）；`Seed.ets` 的 `SEED_ENABLED = false`，示例数据已由 `clearDemoDataIfNeeded()` 一次性清理 |
 | 微光模块 | `db/GrowthRepo.ets` + `common/GrowthTag.ets`（本地推断）+ `common/GrowthAnalysis.ets`（现算统计）+ `view/GrowthCard.ets`（一步录入）+ `view/GrowthView.ets`（回顾），设计取舍见 3.6 |
 | 通知提醒 | `common/Reminder.ets`（每晚回顾）+ `common/BizReminder.ets`（待办汇总 / 习惯 / 日程）+ `module.json5` 的 `PUBLISH_AGENT_REMINDER` 权限；reminderId 映射存 Preferences `jianyi_meta` |
 | 应用图标 | `design/generate_icon.py` 生成；AppScope 与 entry **两套**分层资源 + `startIcon.png`，见 3.5 |
@@ -383,6 +383,7 @@
 
 - **装机前先写好用例表，一次装包跑完**。这次该验的是：左滑翻页 / 右滑翻回 / 上滑弹面板 / 短点无反应 / 长按出提示。写下来照着点，比「想到哪测到哪」快一倍，也不会漏。
 - **改完一处先问用户要不要真机确认**，别自己连刷六轮。涉及眼神、手感的事，用户 10 秒能给出结论，我要 10 分钟。
+- **注入命令速查（2026-12-11 补）**：`uitest uiInput inputText <x> <y> <text>` 一步到位（点+输，中文可用）；`text <text>` 只对已聚焦框生效；**收键盘只能 `uitest uiInput keyEvent Back`**（点键盘向下箭头、`uinput -K -d 66` 都无效，第一次 Back 只收键盘不关弹层）；时间滚轮调值优先**点非高亮数字项精确跳一格**，`swipe` 有惯性会跳 2 格且不稳；长按 `uitest uiInput longClick <x> <y>` 可靠，菜单会 clamp 到卡片上方但归属正确。设备自动锁屏会打断自动化（锁屏后 `aa start` 报 `10106102`，需用户手动解锁）。
 
 ### 3.5 应用图标：分层资源与两处引用（2026-11-13）
 
@@ -530,23 +531,29 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 |---|---|---|
 | 系统返回键 / 侧滑返回 | ✅ 已接，行为已真机确认 | 搜索页 / 二级页由系统页面栈自动 pop；`Index.onBackPress` 管录入弹层、回今日、二次退出 Toast；11-13 真机确认逐层返回与退出提示 |
 | 数据安全：数据库加密 | 🟡 已实现，待真机验证 | `StoreConfig.encrypt:true` + `SecurityLevel.S4`；老库走 `rekeyEx()` 原地加密不丢数据，失败降级保可用；见 3.16 |
-| 应用锁（指纹 / 面容 / 密码） | 🟡 已加 PIN 回退，待真机验 | 系统 `userAuth` 原生认证 + 独立 LockPage 吞返回键；12-03 修 router.back 卡死（3.17）；12-04 加 6 位 PIN 回退 + 忘记密码重设 + `lock_fix_v2` 一次性救急（3.28），编译过未真机验 |
-| 真实页面栈与系统转场 | ✅ 已做并真机确认（router） | 6 个 `@Entry` 页面（Index / Search / Sub / Growth / Reader / Lock / Settings）+ `main_pages.json`；`UIContext.getRouter()` push / back |
+| 应用锁（指纹 / 面容 / 密码） | 🟡 密码路径已真机验，生物识别 / 忘记密码待验 | 系统 `userAuth` 原生认证 + 独立 LockPage 吞返回键；12-03 修 router.back 卡死（3.17）；12-04 加 6 位 PIN 回退（SHA-256+salt，不明文）+ 忘记密码重设 + `lock_fix_v2` 一次性救急（3.28）。**12-04 16:12 真机验过**：救急进主页 → 设 PIN → 冷启动锁屏 → 密码解锁回主页，并修掉 `submitPin` 落盘 bug。生物识别解锁 / 忘记密码重设两条支路未上机 |
+| 真实页面栈与系统转场 | ✅ 已做并真机确认（router） | **7 个** `@Entry` 页面（Index / Search / Sub / Growth / Reader / Lock / Settings）+ `main_pages.json`；`UIContext.getRouter()` push / back |
 | 前后台 / 页面生命周期 | 🟡 部分 | `EntryAbility` 有 onForeground/onBackground、onCreate 预热 DB；三个页面 `onPageShow` 挂 UIContext，Index 回来刷新数据 |
 | 本地持久化 | ✅ | RelationalStore + Preferences，断网可用 |
 | 页面数据刷新 | ✅ 全局自动；下拉刷新部分 | 写库 → `bumpRevision()` → 各视图 `@Watch('onRev')` 重拉；回顾页另有原生 `Refresh` 下拉手势，其它页面待推广，见 3.8 |
 | 迁移 Navigation / NavPathStack | ⬜ 待做 | router 体系官方已不推荐；`Navigation` 支持分栏、路由拦截、引用传参 |
 | 状态栏 / 安全区 / 沉浸式 | 🟡 已做（组件级背景沉浸），待真机验证 | 4 个页面根 `.background(C.paper)` + EntryAbility 窗口底色 / 状态栏墨色图标，见 3.9 |
-| 通知提醒 | 🟡 已实现（每晚回顾 + 业务提醒 + 点击直达录入），待真机验证 | `Reminder.ets`：每晚 20:30 代理提醒 + 设置页开关（12-03 从今日页迁入，见 3.18）；`BizReminder.ets`：待办汇总 / 习惯每日 / 日程一次性；`NotifyLaunch.ets` 点通知直达对应录入弹层，见 3.4；真机前需 AGC 开通能力 |
+| 通知提醒 | 🔴 代码就绪，被 AGC 代理提醒阻塞 | `Reminder.ets`：每晚 20:30 代理提醒 + 设置页开关（3.18）；`BizReminder.ets`：待办汇总 / 习惯每日 / 日程一次性 / `plan_rule` 多时刻（3.30 已预留 `syncPlanRuleReminders`）；`NotifyLaunch.ets` 点通知直达录入弹层（3.4）。**12-04 真机实测**：系统通知权限全开，但发布报 `VerifyCloudCapability failed, capability = reminder_capability` + 配额 `limit[0]`（1700002）——AGC「代理提醒」未开通，DevEco 自动签名 Profile 不带该能力。**需用户去 AGC 申请通过 → 重签 Profile → 手动签名打包；代码侧无需再改** |
 | 桌面图标 / 启动窗口 | ✅ 已做，真机已确认 | 分层图标两层 1024² + `startIcon` 152²，纸墨风三方案可切换；11-13 用户确认桌面图标已变成简牍方案，见 3.5 |
-| 电子书正文 | 🟡 黑屏/设置菜单已修，待复验 | picker 导入本地书→解析入库→ReadPageComponent 渲染→进度回写；12-03 加 releaseBook 修二次进入黑屏 + 字号/夜间设置面板，见 3.17。真机导入能看正文，修复项待复验 |
+| 电子书正文 | 🟡 二次进入黑屏已复验，字号/夜间设置待复验 | picker 导入本地书→解析入库→ReadPageComponent 渲染→进度回写；12-03 加 `releaseBook` 修二次进入黑屏 + 字号/夜间设置面板（3.17）；12-04 真机顺带确认返回书架正常、**二次进书进度接上**（第 11 页 / 34，32%），并验过页边距三档（3.26）。字号 / 夜间 / 行距 / 翻页面板的设置落地未单独复验 |
 | 云备份与导出 | 🟡 已实现导出，待真机验证 | 系统云备份走 `EntryBackupAbility` 骨架（框架自动备份沙箱，空实现即可）；主动导出走 `common/DataExport.ets`（月度小结 txt 在回顾页顶部 + 全量 JSON 在设置页，见 3.15 / 3.18） |
 | 独立设置页 | ✅ 已做并真机确认 | 主页右上角小齿轮 → SettingsPage，收拢应用锁 / 全量备份 / 每晚提醒三项；原散落位置移除。见 3.18 |
 | 微光 · 随手记与回顾 | 🟡 真机已能运行，补标待复验 | `growth` 表 + 今日页一步录入 + 独立回顾页 + 搜索接入；11-16 用户真机确认 DB v2 迁移、页面跳转、录入都正常，仅回顾页补标无反应（ForEach key，见 3.7，已修未复验）。设计取舍见 3.6 |
 | 桌面服务卡片 / 图标快捷方式 | 🟡 已实现，待真机验证 | 「简忆·今日」2*2 卡片显示今日待办三条 + 剩余件数，点卡片直达待办录入；图标长按「记一笔 / 加待办」直达录入。见 3.13 |
-| 计划页 · 重复提醒 | 🟡 已实现规则+月历视图，待真机验；到点通知未接 | DB v4 `plan_rule` 表（每月几号 / 每周几 / 全天）；`PlanRuleRepo` 现算展开不落库；计划页周/月切换 + 月历打点 + 规则项长按编辑删除；`QuickSheet` 加 `plan_rule` 表单。AGC 代理提醒搁置，暂不发布系统通知。见 3.29 |
+| 日程结束时刻 | ✅ 已做并真机验（12-11） | 日程可设结束时刻，列表显示 `09:30 – 10:30`；开关打开默认 = 开始 +1h；结束 ≤ 开始拦截保存。**12-11 修了一个 UX bug**：原校验失败只设表单底部 tip，但双滚轮表单超出滚动区、tip 看不到 → 点保存「没反应」；改为同时 `showToast`（`QuickSheet.eventEndValid()`）。见 2026-12-11 日志 |
+| 计划页 · 重复提醒 | 🟡 每月日期 + 全天多时刻已真机验，其余待验 | DB v4 `plan_rule` 表（每月几号 / 每周几 / 全天 + `remind_at` 多时刻逗号串）；`PlanRuleRepo` 现算展开不落库；计划页周/月切换 + 月历打点 + 长按编辑删除；`QuickSheet` 加 `plan_rule` 表单；`TodayView` 应用内提示卡片。**12-04 18:45 真机验过**「每月 4 号 / 全天 / 9+12+18 点」全链路（含编辑即时刷新、删除同步，修了 ForEach key，见 3.30）。**未验**：每周几规则、月历打点、周/月切换、v3→v4 迁移不丢数据。系统通知仍卡 AGC，但发布逻辑已接好，开通后即生效。见 3.29 / 3.30 |
 
-**下一步优先级**：P1、P2 代码均已于 11-23 落地待真机验（通知直达、桌面卡片/快捷方式、Reader Kit 正文、月度小结导出、全量备份导出）；同日新增隐私增强（数据库加密 + 应用锁，待真机验，见 3.16）。P3 迁移 `Navigation` + `NavPathStack`（router 已真机验证，只是 API 现代化，不急，按 project_rules 7 单独一轮）。云同步（本地为主 + 增量同步到你服务器）是后续独立大块，用户有现成服务器但选型未定。
+**当前进度（最后核对 2026-12-10）**：主线功能已告一段落，`caacf2b`（12-04 19:02）统一提交并推送 `origin/main`，工作区干净，`hvigorw assembleHap` 编译通过，核心链路已真机验过。剩余分三块：
+
+1. **用户侧阻塞（Agent 做不了）**：AGC 控制台申请「代理提醒」→ 重签 Profile → 手动签名打包（约 8 个工作日审批）。这是每晚回顾、待办 / 习惯 / 日程提醒、全天多时刻等**所有系统通知**生效的唯一前提；代码侧已全部接好，开通后无需改代码。另外真机上应用锁仍开着，测试 PIN `135790` 建议改成自己的。
+2. **待真机验收（一轮装机跑一张用例表）**：语录页横滑切分类（唯一编译过但完全没上机的）、数据库加密 / 老库 `rekeyEx` 不丢数据、全量 JSON 与月度小结 txt 导出、桌面 2*2 卡片与图标快捷方式、微光回顾页补标、状态栏沉浸与深浅色、通知点击直达（受 AGC 限制）、应用锁生物识别与忘记密码、计划页每周几 / 月历打点 / 周月切换。
+3. **功能缺口**（最后核对 2026-12-11 ~~10~~）：~~时间段日程 `end_at` 写死 `null`~~ **已于 12-11 完成并真机验证**（见上表「日程结束时刻」）；重复规则无起止日期（只能永久重复）、全天提醒只有 8 个预设整点、下拉刷新只在回顾页、迁移 `Navigation` + `NavPathStack`（P3，router 已真机验证，只是 API 现代化，按 project_rules 7 单独一轮）、云同步（本地为主 + HTTPS 增量同步到用户服务器，MySQL 作终点；用户有现成服务器但选型未定，独立大块）。
+
 （11-23 更正：**日程日期选择早已落地**——`PlanView.load()` / `pickDay()` 都调 `setPlanDate()`，`QuickSheet.save()` 的 event 分支读 `uiPlanDate`，周条点哪天日程就落到哪天。此前「`uiPlanDate` 无人写入、日程恒为今天」的记录是过时的，不要再按它开工。）
 （11-12 定的 P0「真实页面栈」已于 11-13 用 router 方案落地，**11-13 晚真机确认行为达标**；迁移 `Navigation` 因此只是 API 现代化，不再紧急，别在功能还没铺完时急着动它。按 project_rules 7「一次提交只做一件事」留作单独一轮。）
 

@@ -100,6 +100,8 @@ export struct QuickSheet {
   @State editLoaded: boolean = true;
   /** 编辑日程时记录原日期；空串 = 新建 */
   @State editEventDate: string = '';
+  /** 日程是否设结束时刻；关掉时写 null，兼容已有「只有开始点」的日程 */
+  @State eventHasEnd: boolean = false;
   /** 重复提醒规则：类型、选中的日期号（每月 1-31 或每周 1-7）、全天开关 */
   @State ruleType: string = '每月几号';
   @State ruleMonthDays: number[] = [];
@@ -117,6 +119,8 @@ export struct QuickSheet {
   private taskDueMinute: number = 0;
   private clockHour: number = 9;
   private clockMinute: number = 30;
+  private endHour: number = 10;
+  private endMinute: number = 30;
 
   onSheetChange(): void {
     if (this.sheetType.length > 0) {
@@ -193,6 +197,12 @@ export struct QuickSheet {
         this.clockHour = d.getHours();
         this.clockMinute = d.getMinutes();
         this.editEventDate = row.date;
+        if (row.endAt !== null) {
+          const e: Date = new Date(row.endAt);
+          this.eventHasEnd = true;
+          this.endHour = e.getHours();
+          this.endMinute = e.getMinutes();
+        }
       }
     } else if (this.sheetType === 'plan_rule') {
       const row: PlanRuleRow | null = await getPlanRule(this.editId);
@@ -247,6 +257,9 @@ export struct QuickSheet {
     this.growthTagTouched = false;
     this.amountHint = '';
     this.editEventDate = '';
+    this.eventHasEnd = false;
+    this.endHour = 10;
+    this.endMinute = 30;
     this.ruleType = '每月几号';
     this.ruleMonthDays = [];
     this.ruleWeekDays = [];
@@ -376,9 +389,13 @@ export struct QuickSheet {
       syncHabitReminder(getContext(this) as common.Context, habitId, text, period, remindAt).catch(() => {
       });
     } else if (this.sheetType === 'event') {
+      if (!this.eventEndValid()) {
+        return;
+      }
       const date: string = this.planDate.length > 0 ? this.planDate : today();
       const startAt: number = atDay(date, this.clockHour, this.clockMinute);
-      const eventId: string = await addEvent(text, date, startAt, null, 'local');
+      const endAt: number | null = this.eventHasEnd ? atDay(date, this.endHour, this.endMinute) : null;
+      const eventId: string = await addEvent(text, date, startAt, endAt, 'local');
       publishEventReminder(getContext(this) as common.Context, eventId, text, startAt).catch(() => {
       });
     } else if (this.sheetType === 'growth') {
@@ -427,9 +444,13 @@ export struct QuickSheet {
       syncHabitReminder(context, this.editId, text, period, remindAt).catch(() => {
       });
     } else if (this.sheetType === 'event') {
+      if (!this.eventEndValid()) {
+        return false;
+      }
       const date: string = this.eventDateText().length > 0 ? this.eventDateText() : today();
       const startAt: number = atDay(date, this.clockHour, this.clockMinute);
-      await updateEvent(this.editId, text, date, startAt);
+      const endAt: number | null = this.eventHasEnd ? atDay(date, this.endHour, this.endMinute) : null;
+      await updateEvent(this.editId, text, date, startAt, endAt);
       publishEventReminder(context, this.editId, text, startAt).catch(() => {
       });
     } else if (this.sheetType === 'plan_rule') {
@@ -441,6 +462,21 @@ export struct QuickSheet {
       syncPlanRuleReminders(context,
         this.editId, text, built.ruleType, built.days, built.remindAt).catch(() => {
       });
+    }
+    return true;
+  }
+
+  /** 日程结束时刻必须晚于开始；本工程 event 是单日时间块，不支持跨天 */
+  private eventEndValid(): boolean {
+    if (!this.eventHasEnd) {
+      return true;
+    }
+    if (this.endHour * 60 + this.endMinute <= this.clockHour * 60 + this.clockMinute) {
+      this.tip = '结束时间要晚于开始时间。';
+      // tip 在表单滚动区底部，双滚轮表单超出一屏时会被裁掉，用户点保存只会「没反应」。
+      // Toast 在滚动区外，保证任何滚动位置都能立刻看到拦截原因（2026-12-11 真机验证发现）
+      this.getUIContext().getPromptAction().showToast({ message: this.tip, duration: 2500 });
+      return false;
     }
     return true;
   }
@@ -744,6 +780,35 @@ export struct QuickSheet {
         .margin({ top: 6 })
         .alignSelf(ItemAlign.Start)
       this.timeWheel('event')
+      Row() {
+        Text('设置结束时间')
+          .fontSize(12)
+          .fontColor(this.eventHasEnd ? C.ink : C.ink3)
+        Toggle({ type: ToggleType.Switch, isOn: this.eventHasEnd })
+          .selectedColor(C.ink)
+          .onChange((on: boolean) => {
+            this.eventHasEnd = on;
+            // 打开时默认给一小时后，避免用户一开就撞上「结束早于开始」
+            if (on && this.endHour * 60 + this.endMinute <= this.clockHour * 60 + this.clockMinute) {
+              this.endHour = this.clockHour >= 23 ? 23 : this.clockHour + 1;
+              this.endMinute = this.clockMinute;
+            }
+          })
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.SpaceBetween)
+      .padding({ top: 2, bottom: 2 })
+      // 用等高占位保住表单高度，避免开关切换时弹层突然长高（AGENTS 3.19）
+      if (this.eventHasEnd) {
+        this.timeWheel('eventEnd')
+      } else {
+        Text('不设结束时间，只标记开始时刻')
+          .fontSize(10)
+          .fontColor(C.ink3)
+          .width('100%')
+          .height(WHEEL_HEIGHT)
+          .textAlign(TextAlign.Center)
+      }
     }
 
     if (this.sheetType === 'plan_rule') {
@@ -970,13 +1035,15 @@ export struct QuickSheet {
     .width('100%')
   }
 
-  /** 系统时间滚轮。target 是静态字面量（'task'/'habit'/'event'/'rule'），按值传参不会失效 */
+  /** 系统时间滚轮。target 是静态字面量（'task'/'habit'/'event'/'eventEnd'/'rule'），按值传参不会失效 */
   @Builder
   timeWheel(target: string) {
     TimePicker({
       selected: target === 'task'
         ? new Date(2026, 0, 1, this.taskDueHour, this.taskDueMinute)
-        : new Date(2026, 0, 1, this.clockHour, this.clockMinute)
+        : target === 'eventEnd'
+          ? new Date(2026, 0, 1, this.endHour, this.endMinute)
+          : new Date(2026, 0, 1, this.clockHour, this.clockMinute)
     })
       .useMilitaryTime(true)
       .backgroundColor(C.paper)
@@ -989,6 +1056,9 @@ export struct QuickSheet {
         if (target === 'task') {
           this.taskDueHour = value.hour;
           this.taskDueMinute = value.minute;
+        } else if (target === 'eventEnd') {
+          this.endHour = value.hour;
+          this.endMinute = value.minute;
         } else {
           this.clockHour = value.hour;
           this.clockMinute = value.minute;

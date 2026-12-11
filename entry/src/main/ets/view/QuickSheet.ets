@@ -74,6 +74,8 @@ interface RulePayload {
   days: string;
   allDay: number;
   remindAt: string | null;
+  startDate: string | null;
+  endDate: string | null;
 }
 
 @Component
@@ -109,6 +111,12 @@ export struct QuickSheet {
   @State ruleAllDay: boolean = true;
   /** 全天事项的提醒时刻（可多选）；非全天时忽略，用 clockHour/clockMinute */
   @State ruleTimes: string[] = [];
+  /** 生效区间：两个开关分别控制有无起止日（可只填一端；都关 = 永久重复） */
+  @State ruleHasStart: boolean = false;
+  @State ruleHasEnd: boolean = false;
+  /** 'YYYY-MM-DD'；只有对应开关打开时才有意义 */
+  @State ruleStartDate: string = '';
+  @State ruleEndDate: string = '';
   /**
    * 表单区最大高度（vp）。不写死数字：按弹层所在页面高度算，扣掉把手、底部按钮区与内边距，
    * 保证「保存」按钮永远留在屏幕内，不需要往下滑（滑的时候容易误滚时间滚轮）。
@@ -223,6 +231,10 @@ export struct QuickSheet {
           this.ruleMonthDays = parsed;
         }
         this.ruleAllDay = row.allDay === 1;
+        this.ruleHasStart = row.startDate !== null && row.startDate.length > 0;
+        this.ruleHasEnd = row.endDate !== null && row.endDate.length > 0;
+        this.ruleStartDate = this.ruleHasStart ? (row.startDate as string) : today();
+        this.ruleEndDate = this.ruleHasEnd ? (row.endDate as string) : today();
         const times: string[] = parseRemindTimes(row.remindAt);
         if (row.allDay === 1) {
           this.ruleTimes = times.slice();
@@ -265,6 +277,10 @@ export struct QuickSheet {
     this.ruleWeekDays = [];
     this.ruleAllDay = true;
     this.ruleTimes = DEFAULT_RULE_TIMES.slice();
+    this.ruleHasStart = false;
+    this.ruleHasEnd = false;
+    this.ruleStartDate = today();
+    this.ruleEndDate = today();
   }
 
   private pick(kind: string, value: string): void {
@@ -408,10 +424,11 @@ export struct QuickSheet {
       if (built === null) {
         return;
       }
-      const ruleId: string = await addPlanRule(text, built.ruleType, built.days, built.allDay, built.remindAt);
+      const ruleId: string = await addPlanRule(text, built.ruleType, built.days, built.allDay, built.remindAt,
+        built.startDate, built.endDate);
       // AGC 未开通时这里会静默失败（见 BizReminder 头注释），开通后无需改调用方
       syncPlanRuleReminders(getContext(this) as common.Context,
-        ruleId, text, built.ruleType, built.days, built.remindAt).catch(() => {
+        ruleId, text, built.ruleType, built.days, built.remindAt, built.startDate, built.endDate).catch(() => {
       });
     }
 
@@ -458,9 +475,10 @@ export struct QuickSheet {
       if (built === null) {
         return false;
       }
-      await updatePlanRule(this.editId, text, built.ruleType, built.days, built.allDay, built.remindAt);
+      await updatePlanRule(this.editId, text, built.ruleType, built.days, built.allDay, built.remindAt,
+        built.startDate, built.endDate);
       syncPlanRuleReminders(context,
-        this.editId, text, built.ruleType, built.days, built.remindAt).catch(() => {
+        this.editId, text, built.ruleType, built.days, built.remindAt, built.startDate, built.endDate).catch(() => {
       });
     }
     return true;
@@ -501,11 +519,21 @@ export struct QuickSheet {
     } else {
       remindAt = `${pad2(this.clockHour)}:${pad2(this.clockMinute)}`;
     }
+    // 生效区间：开关关掉的一端写 null；两端都关 = 永久。'YYYY-MM-DD' 字典序即时间序
+    const startDate: string | null = this.ruleHasStart && this.ruleStartDate.length > 0 ? this.ruleStartDate : null;
+    const endDate: string | null = this.ruleHasEnd && this.ruleEndDate.length > 0 ? this.ruleEndDate : null;
+    if (startDate !== null && endDate !== null && endDate < startDate) {
+      this.tip = '结束日期不能早于开始日期。';
+      this.getUIContext().getPromptAction().showToast({ message: this.tip, duration: 2500 });
+      return null;
+    }
     return {
       ruleType: isWeek ? PlanRuleType.WeekDays : PlanRuleType.MonthDays,
       days: daysText,
       allDay: this.ruleAllDay ? 1 : 0,
-      remindAt: remindAt
+      remindAt: remindAt,
+      startDate: startDate,
+      endDate: endDate
     };
   }
 
@@ -850,6 +878,17 @@ export struct QuickSheet {
           .alignSelf(ItemAlign.Start)
         this.timeChips()
       }
+      this.fieldLabel('生效区间')
+      this.rangeDateRow('开始', 'start')
+      this.rangeDateRow('结束', 'end')
+      if (!this.ruleHasStart && !this.ruleHasEnd) {
+        Text('两端都不设 = 永久重复')
+          .fontSize(10)
+          .fontColor(C.ink3)
+          .width('100%')
+          .height(WHEEL_HEIGHT)
+          .textAlign(TextAlign.Center)
+      }
     }
 
     this.fieldLabel(this.sheetType === 'habit' ? '习惯名称' :
@@ -1033,6 +1072,87 @@ export struct QuickSheet {
       }, (opt: string) => `${opt}|${this.ruleTimes.indexOf(opt) >= 0}`)
     }
     .width('100%')
+  }
+
+  /** 生效区间的一行：标签 + 开关；打开显示日期滚轮，关闭显示占位（等高，弹层不跳变）。
+   *  只传固定字面量 which，开关状态/日期在内部读 @State，避免按值传参不刷新（AGENTS 3.10） */
+  @Builder
+  rangeDateRow(label: string, which: string) {
+    Row() {
+      Text(label)
+        .fontSize(12)
+        .fontColor((which === 'start' ? this.ruleHasStart : this.ruleHasEnd) ? C.ink : C.ink3)
+      Toggle({ type: ToggleType.Switch, isOn: which === 'start' ? this.ruleHasStart : this.ruleHasEnd })
+        .selectedColor(C.ink)
+        .onChange((on: boolean) => {
+          if (which === 'start') {
+            this.ruleHasStart = on;
+            if (on && this.ruleStartDate.length === 0) {
+              this.ruleStartDate = today();
+            }
+          } else {
+            this.ruleHasEnd = on;
+            if (on && this.ruleEndDate.length === 0) {
+              this.ruleEndDate = today();
+            }
+          }
+        })
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.SpaceBetween)
+    .padding({ top: 2, bottom: 2 })
+    if (which === 'start' ? this.ruleHasStart : this.ruleHasEnd) {
+      this.dateWheel(which)
+    } else {
+      Text(`不设${label}日期`)
+        .fontSize(10)
+        .fontColor(C.ink3)
+        .width('100%')
+        .height(WHEEL_HEIGHT)
+        .textAlign(TextAlign.Center)
+    }
+  }
+
+  /** 系统日期滚轮：which = 'start' / 'end'，选中值写回 ruleStartDate / ruleEndDate */
+  @Builder
+  dateWheel(which: string) {
+    DatePicker({
+      selected: this.dateOf(which === 'start' ? this.ruleStartDate : this.ruleEndDate),
+      start: new Date(2020, 0, 1),
+      end: new Date(2040, 11, 31)
+    })
+      .height(WHEEL_HEIGHT)
+      .backgroundColor(C.paper)
+      .disappearTextStyle({ color: C.ink3, font: { size: 13 } })
+      .textStyle({ color: C.ink2, font: { size: 14 } })
+      .selectedTextStyle({ color: C.ink, font: { size: 16, weight: FontWeight.Bold } })
+      .onChange((value: DatePickerResult) => {
+        // DatePickerResult.month 是 0-based（SDK date_picker.d.ts 确认），且是可选字段
+        const y: number = value.year ?? 2026;
+        const m: number = (value.month ?? 0) + 1;
+        const d: number = value.day ?? 1;
+        const s: string = `${y}-${pad2(m)}-${pad2(d)}`;
+        if (which === 'start') {
+          this.ruleStartDate = s;
+        } else {
+          this.ruleEndDate = s;
+        }
+      })
+  }
+
+  /** 'YYYY-MM-DD' → Date；空串或非法给今天 */
+  private dateOf(s: string): Date {
+    if (s.length === 10) {
+      const p: string[] = s.split('-');
+      const y: number = Number(p[0]);
+      const m: number = Number(p[1]);
+      const d: number = Number(p[2]);
+      if (y >= 2020 && y <= 2040 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return new Date(y, m - 1, d);
+      }
+    }
+    const t: Date = new Date();
+    return new Date(t.getFullYear(), t.getMonth(), t.getDate());
   }
 
   /** 系统时间滚轮。target 是静态字面量（'task'/'habit'/'event'/'eventEnd'/'rule'），按值传参不会失效 */

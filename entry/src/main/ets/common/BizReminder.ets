@@ -39,6 +39,10 @@ function logError(action: string, err: BusinessError): void {
   hilog.error(DOMAIN, TAG, '%{public}s failed: %{public}d %{public}s', action, err.code, err.message);
 }
 
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : `${n}`;
+}
+
 /** 授权入口只在今日页开关那里；这里只查状态，绝不发起授权弹窗 */
 function notificationEnabled(): boolean {
   try {
@@ -281,7 +285,9 @@ export async function syncPlanRuleReminders(
   title: string,
   ruleType: PlanRuleType,
   days: string,
-  remindAt: string | null
+  remindAt: string | null,
+  startDate: string | null = null,
+  endDate: string | null = null
 ): Promise<void> {
   const key: string = `rule_rem_${ruleId}`;
   try {
@@ -320,6 +326,14 @@ export async function syncPlanRuleReminders(
     for (let offset: number = 0; offset < 14; offset++) {
       const d: Date = new Date(start.getTime());
       d.setDate(start.getDate() + offset);
+      // 生效区间过滤：空端不限；'YYYY-MM-DD' 字典序即时间序（和 ruleHits 一致）
+      const ds: string = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+      if (startDate !== null && startDate.length > 0 && ds < startDate) {
+        continue;
+      }
+      if (endDate !== null && endDate.length > 0 && ds > endDate) {
+        continue;
+      }
       const wd: number = d.getDay();
       const keyOfDay: number = ruleType === PlanRuleType.MonthDays
         ? d.getDate() : (wd === 0 ? 7 : wd);

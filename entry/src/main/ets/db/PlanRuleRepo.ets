@@ -19,7 +19,9 @@ export async function addPlanRule(
   ruleType: PlanRuleType,
   days: string,
   allDay: number,
-  remindAt: string | null
+  remindAt: string | null,
+  startDate: string | null,
+  endDate: string | null
 ): Promise<string> {
   const now: number = Date.now();
   const id: string = newId();
@@ -30,6 +32,8 @@ export async function addPlanRule(
     'days': days,
     'all_day': allDay,
     'remind_at': remindAt,
+    'start_date': startDate,
+    'end_date': endDate,
     'created_at': now,
     'updated_at': now
   };
@@ -68,7 +72,9 @@ export async function updatePlanRule(
   ruleType: PlanRuleType,
   days: string,
   allDay: number,
-  remindAt: string | null
+  remindAt: string | null,
+  startDate: string | null,
+  endDate: string | null
 ): Promise<void> {
   const row: relationalStore.ValuesBucket = {
     'title': title,
@@ -76,6 +82,8 @@ export async function updatePlanRule(
     'days': days,
     'all_day': allDay,
     'remind_at': remindAt,
+    'start_date': startDate,
+    'end_date': endDate,
     'updated_at': Date.now()
   };
   const predicates = new relationalStore.RdbPredicates(TABLE);
@@ -121,8 +129,15 @@ export function isoWeekdayOf(dateStr: string): number {
   return day === 0 ? 7 : day;
 }
 
-/** 规则是否命中某天。allDay=0 时调用方用 remindAt 排时间。 */
+/** 规则是否命中某天。allDay=0 时调用方用 remindAt 排时间。生效区间两端都可空；'YYYY-MM-DD' 字典序即时间序。 */
 export function ruleHits(rule: PlanRuleRow, dateStr: string): boolean {
+  // 先过生效区间：空端 = 不限，两端都空 = 永久（兼容旧规则）
+  if (rule.startDate !== null && rule.startDate.length > 0 && dateStr < rule.startDate) {
+    return false;
+  }
+  if (rule.endDate !== null && rule.endDate.length > 0 && dateStr > rule.endDate) {
+    return false;
+  }
   const parts: string[] = dateStr.split('-');
   const dayOfMonth: number = Number(parts[2]);
   const key: number = rule.ruleType === PlanRuleType.MonthDays ? dayOfMonth : isoWeekdayOf(dateStr);
@@ -164,6 +179,8 @@ function mapRule(rs: relationalStore.ResultSet): PlanRuleRow {
     days: str(rs, 'days'),
     allDay: num(rs, 'all_day'),
     remindAt: strOrNull(rs, 'remind_at'),
+    startDate: strOrNull(rs, 'start_date'),
+    endDate: strOrNull(rs, 'end_date'),
     createdAt: num(rs, 'created_at'),
     updatedAt: num(rs, 'updated_at'),
     deletedAt: null

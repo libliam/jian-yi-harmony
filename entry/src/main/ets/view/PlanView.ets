@@ -346,7 +346,8 @@ export struct PlanView {
               this.ruleSlot(hit)
             }, (hit: RuleHitItem) =>
               `${hit.rule.id}|${hit.rule.title}|${hit.rule.days}|${hit.rule.allDay}|` +
-              `${hit.rule.remindAt === null ? '' : hit.rule.remindAt}|${hit.label}`)
+              `${hit.rule.remindAt === null ? '' : hit.rule.remindAt}|` +
+              `${hit.rule.startDate ?? ''}|${hit.rule.endDate ?? ''}|${hit.label}`)
           }
 
           Row() {
@@ -627,7 +628,7 @@ export struct PlanView {
           .fontSize(13)
           .fontWeight(FontWeight.Bold)
           .fontColor(C.ink)
-        Text(`${this.ruleSummary(hit.rule)}${this.ruleTimeSuffix(hit.rule)}`)
+        Text(`${this.ruleSummary(hit.rule)}${this.ruleTimeSuffix(hit.rule)}${this.ruleRangeSuffix(hit.rule)}`)
           .fontSize(10.5)
           .fontColor(C.ink3)
           .margin({ top: 5 })
@@ -677,6 +678,19 @@ export struct PlanView {
     }
     const times: string[] = parseRemindTimes(r.remindAt);
     return times.length > 0 ? ` · 提醒 ${times.join(' / ')}` : '';
+  }
+
+  /** 生效区间后缀：两端都空不显示；只一端显示「起 YYYY-MM-DD」/「止 YYYY-MM-DD」 */
+  private ruleRangeSuffix(r: PlanRuleRow): string {
+    const s: string = r.startDate ?? '';
+    const e: string = r.endDate ?? '';
+    if (s.length === 0 && e.length === 0) {
+      return '';
+    }
+    if (s.length > 0 && e.length > 0) {
+      return ` · ${s} 至 ${e}`;
+    }
+    return s.length > 0 ? ` · 自 ${s}` : ` · 至 ${e}`;
   }
 
   private ruleSummary(r: PlanRuleRow): string {

@@ -35,7 +35,7 @@
 | 五个主视图 | `view/TodayView / QuoteView / TodoView / ReaderView / PlanView` |
 | 全局弹层 | `view/QuickSheet`（录入），在 Index / SubPage / GrowthPage 各渲染一份，靠 `uiSheet` 控制 |
 | 状态总线 | `common/Bus.ets`，AppStorage：`dbRevision` 与 `uiTab/uiTodoPane/uiSheet/uiSub/uiQuoteId/uiPlanDate`；`bumpRevision()` 是全局刷新总线，各视图 `@Watch('onRev')` 重拉；导航动作走 `UIContext.getRouter()` |
-| 数据层 | `entry/src/main/ets/db/`，SQLite `databases/jianyi.db`，**DB v4：11 张表 + 11 个仓库**（含 `plan_rule` / `PlanRuleRepo`，见 3.29）；`Seed.ets` 的 `SEED_ENABLED = false`，示例数据已由 `clearDemoDataIfNeeded()` 一次性清理 |
+| 数据层 | `entry/src/main/ets/db/`，SQLite `databases/jianyi.db`，**DB v5：11 张表 + 11 个仓库**（含 `plan_rule` / `PlanRuleRepo`，见 3.29；v5 给 `plan_rule` 加 `start_date/end_date` 生效区间）；`Seed.ets` 的 `SEED_ENABLED = false`，示例数据已由 `clearDemoDataIfNeeded()` 一次性清理 |
 | 微光模块 | `db/GrowthRepo.ets` + `common/GrowthTag.ets`（本地推断）+ `common/GrowthAnalysis.ets`（现算统计）+ `view/GrowthCard.ets`（一步录入）+ `view/GrowthView.ets`（回顾），设计取舍见 3.6 |
 | 通知提醒 | `common/Reminder.ets`（每晚回顾）+ `common/BizReminder.ets`（待办汇总 / 习惯 / 日程）+ `module.json5` 的 `PUBLISH_AGENT_REMINDER` 权限；reminderId 映射存 Preferences `jianyi_meta` |
 | 应用图标 | `design/generate_icon.py` 生成；AppScope 与 entry **两套**分层资源 + `startIcon.png`，见 3.5 |
@@ -384,6 +384,7 @@
 - **装机前先写好用例表，一次装包跑完**。这次该验的是：左滑翻页 / 右滑翻回 / 上滑弹面板 / 短点无反应 / 长按出提示。写下来照着点，比「想到哪测到哪」快一倍，也不会漏。
 - **改完一处先问用户要不要真机确认**，别自己连刷六轮。涉及眼神、手感的事，用户 10 秒能给出结论，我要 10 分钟。
 - **注入命令速查（2026-12-11 补）**：`uitest uiInput inputText <x> <y> <text>` 一步到位（点+输，中文可用）；`text <text>` 只对已聚焦框生效；**收键盘只能 `uitest uiInput keyEvent Back`**（点键盘向下箭头、`uinput -K -d 66` 都无效，第一次 Back 只收键盘不关弹层）；时间滚轮调值优先**点非高亮数字项精确跳一格**，`swipe` 有惯性会跳 2 格且不稳；长按 `uitest uiInput longClick <x> <y>` 可靠，菜单会 clamp 到卡片上方但归属正确。设备自动锁屏会打断自动化（锁屏后 `aa start` 报 `10106102`，需用户手动解锁）。
+- **`dumpLayout` 只 dump 当前可见节点，屏幕外的控件 dump 不到**（2026-12-11）：规则表单字段多、标题输入框被 `formMax`(≤520vp) Scroll 推到很下方，没滚到底时 `TextInput` 节点数=0，会误判「输入框没渲染」。要先连续 swipe 滚到底再 dump。**确认框/弹层的按钮坐标一律以 dumpLayout 的 bounds 为准，别用截图缩放目测**——删除确认对话框实际在屏幕底部 y≈2512，缩放图目测成中部 y≈1252 会点空。
 
 ### 3.5 应用图标：分层资源与两处引用（2026-11-13）
 
@@ -498,7 +499,7 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 
 用户要「像系统日历那样灵活」：某件事在当月某几天自由选、可全天、也可按每周几。三个取舍用户拍板：①AGC 代理提醒搁置，**先只做规则和日历视图，到点不响**（将来开通在 `publishEventReminder` 旁边接一条即可）；②**共用计划页加一种类型**，不新开 tab、不替换现有时间段日程；③规则范围 = **月历多选日期 + 每周几 + 全天开关**（具体时刻没选，但字段 `remind_at` 已留，关掉全天就出时间滚轮）。
 
-**模型**：DB v4 新表 `plan_rule`。一条规则一行，`days` 是逗号分隔数字串（month_days=1-31；week_days=1-7，**1=周一**）。**规则在查询时现算展开，绝不落每一行**——改一次规则所有日子跟着变，这是和 event（单日时段）的根本区别。`PlanRuleRepo.ruleHits(rule, date)` 纯函数判断命中，`ruleDatesInRange` 给范围展开。
+**模型**：DB v4 新表 `plan_rule`，v5 加 `start_date/end_date` 生效区间（都可空，都空 = 永久）。一条规则一行，`days` 是逗号分隔数字串（month_days=1-31；week_days=1-7，**1=周一**）。**规则在查询时现算展开，绝不落每一行**——改一次规则所有日子跟着变，这是和 event（单日时段）的根本区别。`PlanRuleRepo.ruleHits(rule, date)` 纯函数判断命中（先过区间再判月日/周几），`ruleDatesInRange` 给范围展开。区间年日用 `'YYYY-MM-DD'` 字典序比较。
 
 **踩坑**：
 - `@Builder` 里不能写 `const` 局部变量（编译报 10905209「Only UI component syntax can be written here」），选中态/标签一律内联表达式。
@@ -546,13 +547,13 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 | 微光 · 随手记与回顾 | 🟡 真机已能运行，补标待复验 | `growth` 表 + 今日页一步录入 + 独立回顾页 + 搜索接入；11-16 用户真机确认 DB v2 迁移、页面跳转、录入都正常，仅回顾页补标无反应（ForEach key，见 3.7，已修未复验）。设计取舍见 3.6 |
 | 桌面服务卡片 / 图标快捷方式 | 🟡 已实现，待真机验证 | 「简忆·今日」2*2 卡片显示今日待办三条 + 剩余件数，点卡片直达待办录入；图标长按「记一笔 / 加待办」直达录入。见 3.13 |
 | 日程结束时刻 | ✅ 已做并真机验（12-11） | 日程可设结束时刻，列表显示 `09:30 – 10:30`；开关打开默认 = 开始 +1h；结束 ≤ 开始拦截保存。**12-11 修了一个 UX bug**：原校验失败只设表单底部 tip，但双滚轮表单超出滚动区、tip 看不到 → 点保存「没反应」；改为同时 `showToast`（`QuickSheet.eventEndValid()`）。见 2026-12-11 日志 |
-| 计划页 · 重复提醒 | 🟡 每月日期 + 全天多时刻已真机验，其余待验 | DB v4 `plan_rule` 表（每月几号 / 每周几 / 全天 + `remind_at` 多时刻逗号串）；`PlanRuleRepo` 现算展开不落库；计划页周/月切换 + 月历打点 + 长按编辑删除；`QuickSheet` 加 `plan_rule` 表单；`TodayView` 应用内提示卡片。**12-04 18:45 真机验过**「每月 4 号 / 全天 / 9+12+18 点」全链路（含编辑即时刷新、删除同步，修了 ForEach key，见 3.30）。**未验**：每周几规则、月历打点、周/月切换、v3→v4 迁移不丢数据。系统通知仍卡 AGC，但发布逻辑已接好，开通后即生效。见 3.29 / 3.30 |
+| 计划页 · 重复提醒 | 🟡 每月日期 + 全天多时刻已真机验，其余待验 | DB v4 `plan_rule` 表（每月几号 / 每周几 / 全天 + `remind_at` 多时刻逗号串）；`PlanRuleRepo` 现算展开不落库；计划页周/月切换 + 月历打点 + 长按编辑删除；`QuickSheet` 加 `plan_rule` 表单；`TodayView` 应用内提示卡片。**12-04 18:45 真机验过**「每月 4 号 / 全天 / 9+12+18 点」全链路（含编辑即时刷新、删除同步，修了 ForEach key，见 3.30）。**12-11 17:16 真机验过** DB v5 生效区间全链路（起止日期落库月不错位、单边「自 YYYY-MM-DD」语义、区间外不出现、结束早于开始 Toast 拦截、v4→v5 迁移不丢老规则）。**仍未验**：每周几规则、月历打点、周/月切换。系统通知仍卡 AGC，但发布逻辑已接好，开通后即生效。见 3.29 / 3.30 |
 
 **当前进度（最后核对 2026-12-10）**：主线功能已告一段落，`caacf2b`（12-04 19:02）统一提交并推送 `origin/main`，工作区干净，`hvigorw assembleHap` 编译通过，核心链路已真机验过。剩余分三块：
 
 1. **用户侧阻塞（Agent 做不了）**：AGC 控制台申请「代理提醒」→ 重签 Profile → 手动签名打包（约 8 个工作日审批）。这是每晚回顾、待办 / 习惯 / 日程提醒、全天多时刻等**所有系统通知**生效的唯一前提；代码侧已全部接好，开通后无需改代码。另外真机上应用锁仍开着，测试 PIN `135790` 建议改成自己的。
 2. **待真机验收（一轮装机跑一张用例表）**：语录页横滑切分类（唯一编译过但完全没上机的）、数据库加密 / 老库 `rekeyEx` 不丢数据、全量 JSON 与月度小结 txt 导出、桌面 2*2 卡片与图标快捷方式、微光回顾页补标、状态栏沉浸与深浅色、通知点击直达（受 AGC 限制）、应用锁生物识别与忘记密码、计划页每周几 / 月历打点 / 周月切换。
-3. **功能缺口**（最后核对 2026-12-11 ~~10~~）：~~时间段日程 `end_at` 写死 `null`~~ **已于 12-11 完成并真机验证**（见上表「日程结束时刻」）；重复规则无起止日期（只能永久重复）、全天提醒只有 8 个预设整点、下拉刷新只在回顾页、迁移 `Navigation` + `NavPathStack`（P3，router 已真机验证，只是 API 现代化，按 project_rules 7 单独一轮）、云同步（本地为主 + HTTPS 增量同步到用户服务器，MySQL 作终点；用户有现成服务器但选型未定，独立大块）。
+3. **功能缺口**（最后核对 2026-12-11）：~~时间段日程 `end_at` 写死 `null`~~ **已于 12-11 完成并真机验证**（见上表「日程结束时刻」）；~~重复规则无起止日期~~ **已于 12-11 实现并真机验证（DB v5 生效区间，两端可只填一端，都空=永久）**；全天提醒只有 8 个预设整点、下拉刷新只在回顾页、迁移 `Navigation` + `NavPathStack`（P3，router 已真机验证，只是 API 现代化，按 project_rules 7 单独一轮）、云同步（本地为主 + HTTPS 增量同步到用户服务器，MySQL 作终点；用户有现成服务器但选型未定，独立大块）。另外 12-11 按用户要求**去掉了语录页横滑分类**（标签跟随不可靠），保留点 chip 切换。
 
 （11-23 更正：**日程日期选择早已落地**——`PlanView.load()` / `pickDay()` 都调 `setPlanDate()`，`QuickSheet.save()` 的 event 分支读 `uiPlanDate`，周条点哪天日程就落到哪天。此前「`uiPlanDate` 无人写入、日程恒为今天」的记录是过时的，不要再按它开工。）
 （11-12 定的 P0「真实页面栈」已于 11-13 用 router 方案落地，**11-13 晚真机确认行为达标**；迁移 `Navigation` 因此只是 API 现代化，不再紧急，别在功能还没铺完时急着动它。按 project_rules 7「一次提交只做一件事」留作单独一轮。）

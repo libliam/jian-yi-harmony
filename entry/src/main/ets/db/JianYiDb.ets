@@ -19,7 +19,7 @@ const META_PREF: string = 'jianyi_meta';
 const ENC_FLAG_KEY: string = 'db_encrypted_v1';
 
 /** 每次改表结构，版本号 +1，并在 migrate() 里追加一段；禁止直接改建表语句 */
-const DB_VERSION: number = 4;
+const DB_VERSION: number = 5;
 
 /**
  * 建表语句
@@ -213,6 +213,15 @@ const DDL_V4: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_plan_rule_alive ON plan_rule(deleted_at)`
 ];
 
+/**
+ * v5：plan_rule 加生效区间 start_date / end_date（都可空，两端都空 = 永久，兼容已有规则）。
+ * 用 ADD COLUMN 原地升级，不改建表语句；已建好的库两列默认 NULL，旧规则行为不变。
+ */
+const DDL_V5: string[] = [
+  'ALTER TABLE plan_rule ADD COLUMN start_date TEXT',
+  'ALTER TABLE plan_rule ADD COLUMN end_date TEXT'
+];
+
 /** 全局单例：整个应用只开一个 RdbStore，重复打开会锁库 */
 let store: relationalStore.RdbStore | null = null;
 /**
@@ -364,6 +373,20 @@ async function migrate(s: relationalStore.RdbStore): Promise<void> {
       s.rollBack();
       const e = err as BusinessError;
       throw new Error(`数据库迁移到 v4 失败：${e.message}`);
+    }
+  }
+
+  if (current < 5) {
+    s.beginTransaction();
+    try {
+      for (const sql of DDL_V5) {
+        await s.executeSql(sql);
+      }
+      s.commit();
+    } catch (err) {
+      s.rollBack();
+      const e = err as BusinessError;
+      throw new Error(`数据库迁移到 v5 失败：${e.message}`);
     }
   }
 

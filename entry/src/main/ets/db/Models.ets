@@ -141,6 +141,10 @@ export interface PlanRuleRow extends BaseRow {
   allDay: number;
   /** 'HH:mm'，allDay=1 时为 null */
   remindAt: string | null;
+  /** 生效区间起日 'YYYY-MM-DD'；null = 不设起点（永久或只设终点） */
+  startDate: string | null;
+  /** 生效区间止日 'YYYY-MM-DD'；null = 不设终点。两端都 null = 永久重复 */
+  endDate: string | null;
 }
 
 /** 日程时间块（计划页） */

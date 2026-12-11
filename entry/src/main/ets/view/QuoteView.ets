@@ -31,8 +31,6 @@ import { PageHead, EmptyState } from './Parts';
 const QUOTE_CHIPS: string[] = ['全部', '哲思', '写作', '生活', '工作', '未分类'];
 /** 底部 tab 里「阅读」的下标，摘录空态指路用 */
 const TAB_READER: number = 3;
-/** 左右滑动超过这个距离才换分类，避免手一抖就切走（和待办页一致） */
-const SWIPE_MIN: number = 56;
 
 @Component
 export struct QuoteView {
@@ -41,12 +39,10 @@ export struct QuoteView {
   @State excerpts: ExcerptRow[] = [];
   @State total: number = 0;
   @State excerptCount: number = 0;
-  /** 记住上次看的分类，横滑和点 chip 都改它 */
+  /** 记住上次看的分类，点 chip 切；2026-12-11 去掉横滑，分类多时标签看不全 */
   @StorageLink(QUOTE_CHIP_KEY) chip: string = '全部';
   /** 摘录是独立入口，不占分类位；打开时列表显示摘录 */
   @State excerptMode: boolean = false;
-  /** 切换时内容沿滑动方向轻推一下再回弹，给方向感 */
-  @State paneOffset: number = 0;
   /** chip 条滚到当前选中项；列表切分类后回顶 */
   private chipScroller: Scroller = new Scroller();
   private listScroller: Scroller = new Scroller();
@@ -77,17 +73,10 @@ export struct QuoteView {
     }
   }
 
-  /** 点 chip 和左右滑动共用的切换入口：写持久化、重拉数据、chip 条跟随、列表回顶 */
-  private async goChip(chip: string, step: number = 0): Promise<void> {
+  /** 切换分类入口：写持久化、重拉数据、chip 条跟随、列表回顶 */
+  private async goChip(chip: string): Promise<void> {
     if (chip === this.chip && !this.excerptMode) {
       return;
-    }
-    // 先按方向轻推，再在动画里归位；首帧被合并也不影响切换本身
-    if (step !== 0) {
-      this.paneOffset = step > 0 ? 26 : -26;
-      this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, () => {
-        this.paneOffset = 0;
-      });
     }
     // 从摘录入口切回任一分类：退出摘录模式
     this.excerptMode = false;
@@ -106,20 +95,6 @@ export struct QuoteView {
     this.excerptMode = !this.excerptMode;
     await this.load();
     this.resetScroll();
-  }
-
-  /** step = 1 往后一类，-1 往前一类；到头就不动，不循环 */
-  private swipeChip(step: number): void {
-    // 摘录是独立入口，不在分类序列里，横滑不生效
-    if (this.excerptMode) {
-      return;
-    }
-    const cur: number = QUOTE_CHIPS.indexOf(this.chip);
-    const next: number = (cur < 0 ? 0 : cur) + step;
-    if (next < 0 || next >= QUOTE_CHIPS.length) {
-      return;
-    }
-    this.goChip(QUOTE_CHIPS[next], step);
   }
 
   /** chip 条把选中项滚到可见；组件还没挂上时 scrollToIndex 会抛，忽略即可 */
@@ -213,7 +188,7 @@ export struct QuoteView {
           .scrollBar(BarState.Off)
           .layoutWeight(1)
 
-          // 摘录是独立入口，固定在右侧不参与横滑；朱砂色区别于标签维度
+          // 摘录是独立入口，固定在右侧不占分类位；朱砂色区别于标签维度
           Text(`摘录 ${this.excerptCount}`)
             .fontSize(11.5)
             .fontColor(this.excerptMode ? C.paper : C.cinnabar)
@@ -265,22 +240,10 @@ export struct QuoteView {
           }
           .width('100%')
           .padding({ bottom: S.contentBottom })
-          .translate({ x: this.paneOffset })
         }
         .width('100%')
         .layoutWeight(1)
         .scrollBar(BarState.Off)
-        // 左右滑动切换标签分类（全部 → 哲思 → 写作 …）。只认横向，竖向滚动不受影响
-        .gesture(
-          PanGesture({ direction: PanDirection.Horizontal, distance: 14 })
-            .onActionEnd((event: GestureEvent) => {
-              if (event.offsetX <= -SWIPE_MIN) {
-                this.swipeChip(1);
-              } else if (event.offsetX >= SWIPE_MIN) {
-                this.swipeChip(-1);
-              }
-            })
-        )
       }
       .width('100%')
       .height('100%')

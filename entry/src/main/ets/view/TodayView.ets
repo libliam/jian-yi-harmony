@@ -120,10 +120,24 @@ export struct TodayView {
   /** 重复提醒的副标题：全天的列出所有提醒时刻，并提示通知要等 AGC 开通 */
   private ruleDetail(r: PlanRuleRow): string {
     const times: string[] = parseRemindTimes(r.remindAt);
+    let base: string;
     if (r.allDay === 1) {
-      return times.length > 0 ? `提醒 ${times.join(' / ')}` : '全天安排';
+      base = times.length > 0 ? `提醒 ${times.join(' / ')}` : '全天安排';
+    } else {
+      base = r.ruleType === 'week_days' ? '每周重复' : `每月 ${r.days.split(',').join('、')} 号`;
     }
-    return r.ruleType === 'week_days' ? '每周重复' : `每月 ${r.days.split(',').join('、')} 号`;
+    const s: string = r.startDate ?? '';
+    const e: string = r.endDate ?? '';
+    if (s.length > 0 && e.length > 0) {
+      return `${base} · ${s} 至 ${e}`;
+    }
+    if (s.length > 0) {
+      return `${base} · 自 ${s}`;
+    }
+    if (e.length > 0) {
+      return `${base} · 至 ${e}`;
+    }
+    return base;
   }
 
   private openPlanToday(): void {
@@ -272,7 +286,8 @@ export struct TodayView {
               .padding({ top: 10, bottom: 10 })
               .onClick(() => this.openPlanToday())
             }, (r: PlanRuleRow) =>
-              `${r.id}|${r.title}|${r.days}|${r.allDay}|${r.remindAt === null ? '' : r.remindAt}`)
+              `${r.id}|${r.title}|${r.days}|${r.allDay}|${r.remindAt === null ? '' : r.remindAt}|` +
+              `${r.startDate ?? ''}|${r.endDate ?? ''}`)
           }
           .width('100%')
           .padding({ left: 14, right: 14, top: 12, bottom: 6 })

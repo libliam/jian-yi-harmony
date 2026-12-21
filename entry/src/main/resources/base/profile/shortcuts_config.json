@@ -7,7 +7,7 @@
       "visible": true,
       "wants": [
         {
-          "bundleName": "com.example.harmonyjianyi",
+          "bundleName": "com.libliam.jianyi",
           "moduleName": "entry",
           "abilityName": "EntryAbility",
           "parameters": {
@@ -23,7 +23,7 @@
       "visible": true,
       "wants": [
         {
-          "bundleName": "com.example.harmonyjianyi",
+          "bundleName": "com.libliam.jianyi",
           "moduleName": "entry",
           "abilityName": "EntryAbility",
           "parameters": {

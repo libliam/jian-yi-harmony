@@ -111,6 +111,10 @@ export struct QuickSheet {
   @State ruleAllDay: boolean = true;
   /** 全天事项的提醒时刻（可多选）；非全天时忽略，用 clockHour/clockMinute */
   @State ruleTimes: string[] = [];
+  /** 自定义提醒时刻：展开滚轮与当前选值；加入后写进 ruleTimes，和预设一样可点选取消 */
+  @State customTimeOn: boolean = false;
+  @State customHour: number = 7;
+  @State customMinute: number = 30;
   /** 生效区间：两个开关分别控制有无起止日（可只填一端；都关 = 永久重复） */
   @State ruleHasStart: boolean = false;
   @State ruleHasEnd: boolean = false;
@@ -277,6 +281,9 @@ export struct QuickSheet {
     this.ruleWeekDays = [];
     this.ruleAllDay = true;
     this.ruleTimes = DEFAULT_RULE_TIMES.slice();
+    this.customTimeOn = false;
+    this.customHour = 7;
+    this.customMinute = 30;
     this.ruleHasStart = false;
     this.ruleHasEnd = false;
     this.ruleStartDate = today();
@@ -1070,8 +1077,71 @@ export struct QuickSheet {
           .margin({ right: 7, bottom: 8 })
           .onClick(() => this.toggleRuleTime(opt))
       }, (opt: string) => `${opt}|${this.ruleTimes.indexOf(opt) >= 0}`)
+      // 已加入的自定义时刻（不在 8 个预设里）：选中态显示，点一下即可取消
+      ForEach(this.customRuleTimes(), (opt: string) => {
+        Text(opt)
+          .fontSize(11)
+          .fontColor(C.paper)
+          .width(56)
+          .height(30)
+          .textAlign(TextAlign.Center)
+          .borderRadius(S.smallRadius)
+          .border({ width: 1, color: C.ink })
+          .backgroundColor(C.ink)
+          .margin({ right: 7, bottom: 8 })
+          .onClick(() => this.toggleRuleTime(opt))
+      }, (opt: string) => `custom-${opt}`)
+      // 展开/收起自定义时刻滚轮
+      Text(this.customTimeOn ? '× 收起' : '＋ 自定义')
+        .fontSize(11)
+        .fontColor(C.ink2)
+        .width(70)
+        .height(30)
+        .textAlign(TextAlign.Center)
+        .borderRadius(S.smallRadius)
+        .border({ width: 1, color: C.rule })
+        .backgroundColor(C.paper)
+        .margin({ right: 7, bottom: 8 })
+        .onClick(() => {
+          this.customTimeOn = !this.customTimeOn;
+        })
     }
     .width('100%')
+    if (this.customTimeOn) {
+      Row() {
+        this.timeWheel('custom')
+        Button('加入')
+          .fontSize(12)
+          .height(32)
+          .margin({ left: 8 })
+          .onClick(() => this.addCustomTime())
+      }
+      .width('100%')
+      .margin({ top: 2 })
+    }
+  }
+
+  /** 已选时刻里不属于预设的那些（自定义加入的），用于渲染 chip */
+  private customRuleTimes(): string[] {
+    const out: string[] = [];
+    for (let i: number = 0; i < this.ruleTimes.length; i++) {
+      if (RULE_TIME_OPTIONS.indexOf(this.ruleTimes[i]) < 0) {
+        out.push(this.ruleTimes[i]);
+      }
+    }
+    return out;
+  }
+
+  /** 把滚轮上的自定义时刻加入 ruleTimes；已存在就不重复加 */
+  private addCustomTime(): void {
+    const t: string = `${pad2(this.customHour)}:${pad2(this.customMinute)}`;
+    if (this.ruleTimes.indexOf(t) < 0) {
+      const next: string[] = this.ruleTimes.slice();
+      next.push(t);
+      next.sort();
+      this.ruleTimes = next;
+    }
+    this.customTimeOn = false;
   }
 
   /** 生效区间的一行：标签 + 开关；打开显示日期滚轮，关闭显示占位（等高，弹层不跳变）。
@@ -1163,9 +1233,13 @@ export struct QuickSheet {
         ? new Date(2026, 0, 1, this.taskDueHour, this.taskDueMinute)
         : target === 'eventEnd'
           ? new Date(2026, 0, 1, this.endHour, this.endMinute)
-          : new Date(2026, 0, 1, this.clockHour, this.clockMinute)
+          : target === 'custom'
+            ? new Date(2026, 0, 1, this.customHour, this.customMinute)
+            : new Date(2026, 0, 1, this.clockHour, this.clockMinute)
     })
       .useMilitaryTime(true)
+      // custom 模式和「加入」按钮同处一行，滚轮让出宽度，否则按钮被挤出屏幕
+      .width(target === 'custom' ? '78%' : '100%')
       .backgroundColor(C.paper)
       .disappearTextStyle({ color: C.ink3, font: { size: 13 } })
       .textStyle({ color: C.ink2, font: { size: 14 } })
@@ -1179,6 +1253,9 @@ export struct QuickSheet {
         } else if (target === 'eventEnd') {
           this.endHour = value.hour;
           this.endMinute = value.minute;
+        } else if (target === 'custom') {
+          this.customHour = value.hour;
+          this.customMinute = value.minute;
         } else {
           this.clockHour = value.hour;
           this.clockMinute = value.minute;

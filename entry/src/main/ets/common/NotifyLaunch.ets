@@ -18,7 +18,7 @@ import { reminderAgentManager } from '@kit.BackgroundTasksKit';
 
 export const NOTIFY_KEY: string = 'uiNotifySheet';
 
-const BUNDLE_NAME: string = 'com.example.harmonyjianyi';
+const BUNDLE_NAME: string = 'com.libliam.jianyi';
 const ABILITY_NAME: string = 'EntryAbility';
 
 /** 白名单：只认本应用四类提醒，防止 Want 参数被伪造出未知 sheet */

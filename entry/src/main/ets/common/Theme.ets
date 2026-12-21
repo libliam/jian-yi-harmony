@@ -11,11 +11,13 @@ export class C {
   static readonly paper3: string = '#E6DECD';
   static readonly ink: string = '#1B1917';
   static readonly ink2: string = '#4B463F';
-  static readonly ink3: string = '#8E8779';
+  /** 次要文字：对比度 ≥4.5（WCAG AA），上架检测要求文字与背景对比度 ≥3 */
+  static readonly ink3: string = '#6E6859';
   static readonly cinnabar: string = '#B4432E';
   static readonly cinnabarSoft: string = '#F3E5E0';
-  static readonly sage: string = '#6F7B68';
-  static readonly gold: string = '#C08B3E';
+  static readonly sage: string = '#5B6652';
+  /** 中优先级标签：对比度 ≥4.5 */
+  static readonly gold: string = '#8F5E1C';
   static readonly rule: string = '#DED7C9';
   static readonly ruleSoft: string = '#EAE4D8';
   static readonly dark: string = '#232019';

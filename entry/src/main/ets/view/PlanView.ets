@@ -488,7 +488,7 @@ export struct PlanView {
             Text(cell.num)
               .fontSize(12)
               .fontFamily(SERIF)
-              .fontColor(cell.date.length === 0 ? C.paper3 :
+              .fontColor(cell.date.length === 0 ? C.ink3 :
                 (cell.date === this.selected ? C.paper : C.ink))
             Row()
               .width(3)

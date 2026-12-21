@@ -141,7 +141,7 @@ export struct SettingsView {
       if (on) {
         const ok: boolean = await enableReview(ctx);
         this.reviewOn = ok;
-        this.say(ok ? '' : '没能开启：请允许通知，并确认已开通代理提醒能力', !ok);
+        this.say(ok ? '' : '没能开启：若未弹出通知授权，请到系统设置允许通知；若已允许，则需先在 AGC 开通代理提醒能力并用新 Profile 重新签名', !ok);
       } else {
         await disableReview(ctx);
         this.reviewOn = false;

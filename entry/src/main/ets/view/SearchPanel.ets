@@ -55,6 +55,7 @@ export struct SearchPanel {
             .layoutWeight(1)
             .fontSize(13.5)
             .fontColor(C.ink)
+            .placeholderColor(C.ink3)
             .backgroundColor(C.paper2)
             .onChange((value: string) => {
               this.keyword = value;

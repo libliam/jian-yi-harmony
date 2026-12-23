@@ -87,6 +87,7 @@ export struct GrowthCard {
           .layoutWeight(1)
           .fontSize(12.5)
           .fontColor(C.ink)
+          .placeholderColor(C.ink3)
           .backgroundColor(C.paper)
           .padding({ top: 8, bottom: 8, left: 10, right: 10 })
           .borderRadius(S.smallRadius)

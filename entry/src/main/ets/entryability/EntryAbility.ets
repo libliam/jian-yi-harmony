@@ -64,7 +64,9 @@ export default class EntryAbility extends UIAbility {
     }
 
     try {
-      this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+      // 简忆是固定纸墨浅色主题：锁 LIGHT，避免系统深色模式下 TextInput/TextArea 的
+      // placeholder、光标、Picker 等系统默认色翻成白色，压在浅色纸底上看不清。
+      this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT);
     } catch (err) {
       hilog.error(DOMAIN, 'testTag', 'Failed to set colorMode. Cause: %{public}s', JSON.stringify(err));
     }

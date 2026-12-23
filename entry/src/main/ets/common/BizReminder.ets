@@ -15,7 +15,8 @@
  *    编辑走「先取消再重发」，时间改到过去时旧提醒同样被取消。
  *
  * reminderId 映射落在 Preferences（jianyi_meta），与 DB 行不绑表结构：
- * todo_summary_reminder_id（汇总单条）/ habit_rem_<habitId> / event_rem_<eventId>。
+ * todo_summary_reminder_id（汇总单条）/ habit_rem_<habitId> / event_rem_<eventId> /
+ * rule_rem_<ruleId>（逗号分隔的多条 reminderId，取消时逐条拆分）。
  */
 
 import { common } from '@kit.AbilityKit';
@@ -92,12 +93,27 @@ function notificationIdOf(key: string, salt: number): number {
   return 2002 + hash % 20000;
 }
 
-/** 删除习惯 / 日程时按 Preferences key 取消对应提醒。函数永不抛错。 */
+/** 取消逗号分隔的 reminderId 串（单条 id 也兼容）；非法项跳过。函数永不抛错。 */
+async function cancelIdsText(text: string): Promise<void> {
+  if (text.length === 0) {
+    return;
+  }
+  const ids: string[] = text.split(',');
+  for (let i: number = 0; i < ids.length; i++) {
+    const id: number = Number(ids[i]);
+    if (Number.isFinite(id)) {
+      await cancelQuietly(id);
+    }
+  }
+}
+
+/** 删除习惯 / 日程 / 重复规则时按 Preferences key 取消对应提醒。函数永不抛错。 */
 async function cancelByKey(context: common.Context, key: string): Promise<void> {
   try {
     const p: preferences.Preferences = await pref(context);
-    const stored: preferences.ValueType = p.getSync(key, -1);
-    await cancelQuietly(Number(stored));
+    const stored: preferences.ValueType = p.getSync(key, '');
+    const text: string = stored === null || stored === undefined ? '' : String(stored);
+    await cancelIdsText(text);
     await p.delete(key);
     await p.flush();
   } catch (err) {
@@ -276,8 +292,8 @@ export async function publishEventReminder(
  *
  * 一条规则展开成未来 14 天的命中日，每个命中日的每个提醒时刻各发一条 CALENDAR：
  * 全天规则用 remindAt 里的多个时刻（09:00,12:00,18:00），非全天只有一个。
- * 当前 AGC 未开通，publishReminder 会失败（1700002），本函数内部消化、绝不阻断写库；
- * AGC 开通后不用改调用方，规则会自动开始发通知。
+ * 发布的 reminderId 以逗号串存进 rule_rem_<ruleId>，编辑 / 删除时逐条取消。
+ * 失败在本函数内部消化、绝不阻断写库。
  */
 export async function syncPlanRuleReminders(
   context: common.Context,
@@ -294,12 +310,7 @@ export async function syncPlanRuleReminders(
     const p: preferences.Preferences = await pref(context);
     const stored: preferences.ValueType = p.getSync(key, '');
     const oldText: string = stored === null || stored === undefined ? '' : String(stored);
-    if (oldText.length > 0) {
-      const oldIds: string[] = oldText.split(',');
-      for (let i: number = 0; i < oldIds.length; i++) {
-        await cancelQuietly(Number(oldIds[i]));
-      }
-    }
+    await cancelIdsText(oldText);
     await p.delete(key);
     await p.flush();
 

@@ -10,6 +10,7 @@ export interface DayCell {
   dow: string;
   num: string;
   isToday: boolean;
+  inMonth: boolean;
 }
 
 function pad(n: number): string {
@@ -73,7 +74,8 @@ export function currentWeek(): DayCell[] {
       date: toDay(d),
       dow: DOW_SHORT[d.getDay()],
       num: `${d.getDate()}`,
-      isToday: toDay(d) === today()
+      isToday: toDay(d) === today(),
+      inMonth: true
     });
   }
   return cells;
@@ -92,7 +94,8 @@ export function weekAround(dateStr: string): DayCell[] {
       date: toDay(d),
       dow: DOW_SHORT[d.getDay()],
       num: `${d.getDate()}`,
-      isToday: toDay(d) === today()
+      isToday: toDay(d) === today(),
+      inMonth: true
     });
   }
   return cells;
@@ -100,7 +103,7 @@ export function weekAround(dateStr: string): DayCell[] {
 
 /**
  * 月历网格：固定 42 格（6 周 × 7 天），周一为首。
- * 不属于本月的格子 date 为空串，只显示灰色数字、不可点。
+ * 跨月补位格子保留真实 date 并用 inMonth 标记，点击可自动切到对应月份。
  */
 export function monthGrid(year: number, month: number): DayCell[] {
   const first: Date = new Date(year, month - 1, 1);
@@ -114,10 +117,11 @@ export function monthGrid(year: number, month: number): DayCell[] {
     const inMonth: boolean = d.getFullYear() === year && d.getMonth() === month - 1;
     const dateStr: string = toDay(d);
     cells.push({
-      date: inMonth ? dateStr : '',
+      date: dateStr,
       dow: DOW_SHORT[d.getDay()],
       num: `${d.getDate()}`,
-      isToday: dateStr === todayStr
+      isToday: dateStr === todayStr,
+      inMonth: inMonth
     });
   }
   return cells;
@@ -162,7 +166,8 @@ export function lastSevenDays(): DayCell[] {
       date: toDay(d),
       dow: DOW_SHORT[d.getDay()],
       num: `${d.getDate()}`,
-      isToday: i === 0
+      isToday: i === 0,
+      inMonth: true
     });
   }
   return cells;

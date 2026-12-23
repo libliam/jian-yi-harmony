@@ -488,8 +488,8 @@ export struct PlanView {
             Text(cell.num)
               .fontSize(12)
               .fontFamily(SERIF)
-              .fontColor(cell.date.length === 0 ? C.ink3 :
-                (cell.date === this.selected ? C.paper : C.ink))
+              .fontColor(cell.date === this.selected ? C.paper :
+                (cell.inMonth ? C.ink : C.ink3))
             Row()
               .width(3)
               .height(3)

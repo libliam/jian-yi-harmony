@@ -1,9 +1,10 @@
 /**
  * 简忆 · 数据导出
  *
- * 两块能力：
+ * 三块能力：
  * 1. 月度成长小结导出：把 GrowthSummary 排成一份纯文本，存成 .txt
- * 2. 全量数据备份导出：各表原始行导成结构化 JSON，存成 .json
+ * 2. 全量数据备份导出：按 BackupSchema 把全部 11 张表导成结构化 JSON，可被 DataImport 还原
+ * 3. 分析用导出：每张表一个 .csv（中文列头、时间转可读格式）+ 一份可读 Markdown 总览
  *
  * 都用系统 DocumentViewPicker.save() 让用户选保存位置（不依赖 ShareKit，标准 SDK 可用）。
  * 流程：内容写应用沙箱临时文件 → picker.save 拿目标 URI → copyFile 过去。
@@ -12,31 +13,158 @@
 
 import { common } from '@kit.AbilityKit';
 import { picker, fileIo } from '@kit.CoreFileKit';
-import { BusinessError } from '@kit.BasicServicesKit';
 import { relationalStore } from '@kit.ArkData';
-import { db } from '../db/JianYiDb';
+import { db, DB_VERSION } from '../db/JianYiDb';
+import { BACKUP_TABLES, labelOf } from './BackupSchema';
 import { GrowthSummary } from './GrowthAnalysis';
 import { compareText, newCategoryText } from './GrowthAnalysis';
 import { categoryLabel } from './GrowthTag';
 import { GrowthRow } from '../db/Models';
+import { MOOD_LABELS, priorityLabel } from './Theme';
 
 export interface ExportResult {
   ok: boolean;
   message: string;
 }
 
-/** 全量备份 JSON 结构：按表名分组的原始行 */
-interface BackupPayload {
-  entry: Object[];
-  todo: Object[];
-  thought: Object[];
-  habit: Object[];
-  habit_record: Object[];
-  mood: Object[];
-  event: Object[];
-  book: Object[];
-  growth: Object[];
+/** 一行原始数据：列名 → 值（string / number / null） */
+type RowMap = Record<string, Object | null>;
+
+interface BackupMeta {
+  app: string;
+  schemaVersion: number;
+  exportedAt: string;
+  exportedAtMs: number;
 }
+
+interface CsvCol {
+  key: string;
+  label: string;
+}
+
+interface CsvSpec {
+  table: string;
+  cols: CsvCol[];
+}
+
+interface OutFile {
+  name: string;
+  suffix: string;
+  content: string;
+}
+
+/** 需要从毫秒时间戳转成可读时间的列（其余数字列保持原值） */
+const TIME_COLS: string[] = [
+  'created_at', 'updated_at', 'deleted_at', 'done_at', 'due_at', 'start_at', 'end_at',
+  'last_thought_at', 'added_at'
+];
+
+const WEEK_LABELS: string[] = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+
+/** CSV 列定义：中文列头 + 原始字段名。顺序与 BackupSchema 保持一致 */
+const CSV_SPECS: CsvSpec[] = [
+  {
+    table: 'entry',
+    cols: [
+      { key: 'id', label: '编号' }, { key: 'type', label: '类型' }, { key: 'content', label: '内容' },
+      { key: 'source', label: '出处' }, { key: 'url', label: '链接' }, { key: 'tags', label: '标签' },
+      { key: 'favorite', label: '收藏' }, { key: 'created_at', label: '创建时间' },
+      { key: 'updated_at', label: '更新时间' }, { key: 'deleted_at', label: '删除时间' }
+    ]
+  },
+  {
+    table: 'todo',
+    cols: [
+      { key: 'id', label: '编号' }, { key: 'title', label: '标题' }, { key: 'note', label: '备注' },
+      { key: 'bucket', label: '分段' }, { key: 'due_at', label: '截止时间' }, { key: 'priority', label: '优先级' },
+      { key: 'done', label: '是否完成' }, { key: 'done_at', label: '完成时间' }, { key: 'sort_order', label: '排序' },
+      { key: 'created_at', label: '创建时间' }, { key: 'updated_at', label: '更新时间' },
+      { key: 'deleted_at', label: '删除时间' }
+    ]
+  },
+  {
+    table: 'thought',
+    cols: [
+      { key: 'id', label: '编号' }, { key: 'content', label: '内容' }, { key: 'status', label: '状态' },
+      { key: 'think_count', label: '想过的次数' }, { key: 'last_thought_at', label: '上次思考时间' },
+      { key: 'created_at', label: '创建时间' }, { key: 'updated_at', label: '更新时间' },
+      { key: 'deleted_at', label: '删除时间' }
+    ]
+  },
+  {
+    table: 'habit',
+    cols: [
+      { key: 'id', label: '编号' }, { key: 'name', label: '名称' }, { key: 'icon', label: '图标' },
+      { key: 'period', label: '周期' }, { key: 'target_times', label: '每周目标次数' },
+      { key: 'remind_at', label: '提醒时间' }, { key: 'archived', label: '是否归档' },
+      { key: 'created_at', label: '创建时间' }, { key: 'updated_at', label: '更新时间' },
+      { key: 'deleted_at', label: '删除时间' }
+    ]
+  },
+  {
+    table: 'habit_record',
+    cols: [
+      { key: 'id', label: '编号' }, { key: 'habit_id', label: '习惯编号' }, { key: 'date', label: '日期' },
+      { key: 'done', label: '是否打卡' }, { key: 'note', label: '备注' }, { key: 'updated_at', label: '更新时间' }
+    ]
+  },
+  {
+    table: 'mood',
+    cols: [
+      { key: 'id', label: '编号' }, { key: 'date', label: '日期' }, { key: 'level', label: '心情等级' },
+      { key: 'note', label: '备注' }, { key: 'tags', label: '标签' }, { key: 'created_at', label: '创建时间' },
+      { key: 'updated_at', label: '更新时间' }, { key: 'deleted_at', label: '删除时间' }
+    ]
+  },
+  {
+    table: 'event',
+    cols: [
+      { key: 'id', label: '编号' }, { key: 'title', label: '标题' }, { key: 'date', label: '日期' },
+      { key: 'start_at', label: '开始时间' }, { key: 'end_at', label: '结束时间' }, { key: 'source', label: '来源' },
+      { key: 'created_at', label: '创建时间' }, { key: 'updated_at', label: '更新时间' },
+      { key: 'deleted_at', label: '删除时间' }
+    ]
+  },
+  {
+    table: 'book',
+    cols: [
+      { key: 'id', label: '编号' }, { key: 'title', label: '书名' }, { key: 'author', label: '作者' },
+      { key: 'file_path', label: '文件路径' }, { key: 'format', label: '格式' }, { key: 'cover_path', label: '封面路径' },
+      { key: 'total_pages', label: '总页数' }, { key: 'last_chapter', label: '当前章节' },
+      { key: 'last_offset', label: '章内位置' }, { key: 'percent', label: '阅读进度' },
+      { key: 'added_at', label: '加入时间' }, { key: 'created_at', label: '创建时间' },
+      { key: 'updated_at', label: '更新时间' }, { key: 'deleted_at', label: '删除时间' }
+    ]
+  },
+  {
+    table: 'growth',
+    cols: [
+      { key: 'id', label: '编号' }, { key: 'date', label: '日期' }, { key: 'content', label: '内容' },
+      { key: 'category', label: '分类' }, { key: 'amount', label: '数值' }, { key: 'unit', label: '单位' },
+      { key: 'created_at', label: '创建时间' }, { key: 'updated_at', label: '更新时间' },
+      { key: 'deleted_at', label: '删除时间' }
+    ]
+  },
+  {
+    table: 'excerpt',
+    cols: [
+      { key: 'id', label: '编号' }, { key: 'book_id', label: '书籍编号' }, { key: 'book_title', label: '书名' },
+      { key: 'chapter', label: '章节序号' }, { key: 'para_index', label: '段落序号' },
+      { key: 'quote_text', label: '原文' }, { key: 'note', label: '感悟' }, { key: 'created_at', label: '创建时间' },
+      { key: 'updated_at', label: '更新时间' }, { key: 'deleted_at', label: '删除时间' }
+    ]
+  },
+  {
+    table: 'plan_rule',
+    cols: [
+      { key: 'id', label: '编号' }, { key: 'title', label: '标题' }, { key: 'rule_type', label: '规则类型' },
+      { key: 'days', label: '重复日期' }, { key: 'all_day', label: '是否全天' }, { key: 'remind_at', label: '提醒时间' },
+      { key: 'start_date', label: '开始日期' }, { key: 'end_date', label: '结束日期' },
+      { key: 'created_at', label: '创建时间' }, { key: 'updated_at', label: '更新时间' },
+      { key: 'deleted_at', label: '删除时间' }
+    ]
+  }
+];
 
 /** 导出月度成长小结（纯文本 .txt） */
 export async function exportMonthlySummary(
@@ -84,33 +212,67 @@ export async function exportMonthlySummary(
   return saveText(context, lines.join('\n'), `简忆-月度小结-${month}.txt`, '.txt');
 }
 
-/** 导出全量数据备份（JSON） */
+/**
+ * 导出全量数据备份（JSON，可被「从备份恢复」还原）。
+ * 覆盖 BackupSchema 里的全部表（含阅读摘录、重复提醒），连同软删除标记一并保留，
+ * 保证覆盖恢复能还原到导出那一刻的完整状态。
+ */
 export async function exportAllData(context: common.UIAbilityContext): Promise<ExportResult> {
   try {
-    const payload: BackupPayload = {
-      entry: await queryAll('entry'),
-      todo: await queryAll('todo'),
-      thought: await queryAll('thought'),
-      habit: await queryAll('habit'),
-      habit_record: await queryAll('habit_record'),
-      mood: await queryAll('mood'),
-      event: await queryAll('event'),
-      book: await queryAll('book'),
-      growth: await queryAll('growth')
+    const now: number = Date.now();
+    const payload: Record<string, Object> = {};
+    const meta: BackupMeta = {
+      app: '简忆',
+      schemaVersion: DB_VERSION,
+      exportedAt: formatDateTime(now),
+      exportedAtMs: now
     };
-    const stamp: string = new Date().toISOString().substring(0, 10);
-    return saveText(context, JSON.stringify(payload), `简忆-数据备份-${stamp}.json`, '.json');
+    payload['meta'] = meta;
+    for (const def of BACKUP_TABLES) {
+      payload[def.name] = await queryAll(def.name);
+    }
+    return saveText(context, JSON.stringify(payload), `简忆-数据备份-${localStamp()}.json`, '.json');
+  } catch (err) {
+    return { ok: false, message: '读取数据时出错，导出取消。' };
+  }
+}
+
+/**
+ * 导出分析用数据：每张表一个 CSV（UTF-8，中文列头，时间列为 YYYY-MM-DD HH:mm）
+ * + 一份 Markdown 总览。CSV / Markdown 只含未删除记录；要完整留档请用 JSON 备份。
+ */
+export async function exportAnalysisData(context: common.UIAbilityContext): Promise<ExportResult> {
+  try {
+    const stamp: string = localStamp();
+    const data: Record<string, RowMap[]> = {};
+    for (const def of BACKUP_TABLES) {
+      data[def.name] = await queryAll(def.name);
+    }
+    const files: OutFile[] = [];
+    for (const spec of CSV_SPECS) {
+      files.push({
+        name: `简忆-${labelOf(spec.table)}-${stamp}.csv`,
+        suffix: '.csv',
+        content: buildCsv(spec, rowsOf(data, spec.table))
+      });
+    }
+    files.push({
+      name: `简忆-数据总览-${stamp}.md`,
+      suffix: '.md',
+      content: buildMarkdown(data)
+    });
+    return saveFiles(context, files);
   } catch (err) {
     return { ok: false, message: '读取数据时出错，导出取消。' };
   }
 }
 
 /** 读一张表的所有列（导出场景只读，不改业务数据） */
-async function queryAll(table: string): Promise<Object[]> {
+async function queryAll(table: string): Promise<RowMap[]> {
   const rs: relationalStore.ResultSet = await db().querySql(`SELECT * FROM ${table}`);
-  const rows: Object[] = [];
+  const rows: RowMap[] = [];
   while (rs.goToNextRow()) {
-    const row: Record<string, Object | null> = {};
+    const row: RowMap = {};
     const cols: string[] = rs.getColumnNames();
     for (const col of cols) {
       const idx: number = rs.getColumnIndex(col);
@@ -130,6 +292,449 @@ async function queryAll(table: string): Promise<Object[]> {
   rs.close();
   return rows;
 }
+
+/* ───────────── CSV ───────────── */
+
+function buildCsv(spec: CsvSpec, rows: RowMap[]): string {
+  const lines: string[] = [];
+  const heads: string[] = [];
+  for (const c of spec.cols) {
+    heads.push(csvEscape(c.label));
+  }
+  lines.push(heads.join(','));
+  for (const row of rows) {
+    if (!isAlive(row)) {
+      continue;
+    }
+    const cells: string[] = [];
+    for (const c of spec.cols) {
+      cells.push(csvCell(row[c.key], c.key));
+    }
+    lines.push(cells.join(','));
+  }
+  return lines.join('\r\n') + '\r\n';
+}
+
+function csvCell(v: Object | null | undefined, key: string): string {
+  if (v === null || v === undefined) {
+    return '';
+  }
+  if (typeof v === 'number') {
+    const num: number = v as number;
+    if (TIME_COLS.indexOf(key) >= 0) {
+      return csvEscape(formatDateTime(num));
+    }
+    return `${num}`;
+  }
+  if (typeof v === 'string') {
+    return csvEscape(v as string);
+  }
+  return '';
+}
+
+function csvEscape(text: string): string {
+  if (text.indexOf(',') >= 0 || text.indexOf('"') >= 0 || text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) {
+    return '"' + text.split('"').join('""') + '"';
+  }
+  return text;
+}
+
+/* ───────────── Markdown 总览 ───────────── */
+
+function buildMarkdown(data: Record<string, RowMap[]>): string {
+  const lines: string[] = [];
+  lines.push('# 简忆 · 数据总览');
+  lines.push('');
+  lines.push(`导出时间：${formatDateTime(Date.now())}`);
+  lines.push('');
+  lines.push('只含未删除的记录；完整数据（含删除标记）请用 JSON 备份。');
+  lines.push('');
+  lines.push('| 数据 | 条数 |');
+  lines.push('|---|---|');
+  for (const def of BACKUP_TABLES) {
+    lines.push(`| ${def.label} | ${aliveOf(data, def.name).length} |`);
+  }
+  lines.push('');
+  appendEntries(lines, aliveOf(data, 'entry'));
+  appendExcerpts(lines, aliveOf(data, 'excerpt'));
+  appendGrowth(lines, aliveOf(data, 'growth'));
+  appendTodos(lines, aliveOf(data, 'todo'));
+  appendThoughts(lines, aliveOf(data, 'thought'));
+  appendHabits(lines, aliveOf(data, 'habit'), rowsOf(data, 'habit_record'));
+  appendMoods(lines, aliveOf(data, 'mood'));
+  appendEvents(lines, aliveOf(data, 'event'));
+  appendPlanRules(lines, aliveOf(data, 'plan_rule'));
+  appendBooks(lines, aliveOf(data, 'book'));
+  return lines.join('\n') + '\n';
+}
+
+function appendEntries(lines: string[], rows: RowMap[]): void {
+  if (rows.length === 0) {
+    return;
+  }
+  lines.push('## 语录');
+  lines.push('');
+  for (const r of rows) {
+    const extra: string[] = [];
+    const src: string = s(r, 'source');
+    if (src.length > 0) {
+      extra.push(`出处：${src}`);
+    }
+    const tags: string = s(r, 'tags');
+    if (tags.length > 0) {
+      extra.push(`标签：${tags}`);
+    }
+    const tail: string = extra.length > 0 ? `（${extra.join('；')}）` : '';
+    lines.push(`- ${dayOf(r, 'created_at')} · [${entryTypeLabel(s(r, 'type'))}] ${s(r, 'content')}${tail}`);
+  }
+  lines.push('');
+}
+
+function appendExcerpts(lines: string[], rows: RowMap[]): void {
+  if (rows.length === 0) {
+    return;
+  }
+  lines.push('## 阅读摘录');
+  lines.push('');
+  for (const r of rows) {
+    const note: string = s(r, 'note');
+    const tail: string = note.length > 0 ? ` —— ${note}` : '';
+    lines.push(
+      `- ${dayOf(r, 'created_at')} · 《${s(r, 'book_title')}》第 ${n(r, 'chapter') + 1} 章：「${s(r, 'quote_text')}」${tail}`
+    );
+  }
+  lines.push('');
+}
+
+function appendGrowth(lines: string[], rows: RowMap[]): void {
+  if (rows.length === 0) {
+    return;
+  }
+  lines.push('## 微光');
+  lines.push('');
+  for (const r of rows) {
+    const rawCat: string = s(r, 'category');
+    const cat: string = categoryLabel(rawCat.length > 0 ? rawCat : null);
+    const amount: number = n(r, 'amount');
+    const unit: string = s(r, 'unit');
+    const tail: string = unit.length > 0 ? `（${amount} ${unit}）` : '';
+    lines.push(`- ${s(r, 'date')} · [${cat}] ${s(r, 'content')}${tail}`);
+  }
+  lines.push('');
+}
+
+function appendTodos(lines: string[], rows: RowMap[]): void {
+  if (rows.length === 0) {
+    return;
+  }
+  lines.push('## 待办');
+  lines.push('');
+  const undone: RowMap[] = [];
+  const done: RowMap[] = [];
+  for (const r of rows) {
+    if (n(r, 'done') === 1) {
+      done.push(r);
+    } else {
+      undone.push(r);
+    }
+  }
+  if (undone.length > 0) {
+    lines.push('### 未完成');
+    lines.push('');
+    for (const r of undone) {
+      lines.push(`- [ ] ${todoLine(r)}`);
+    }
+    lines.push('');
+  }
+  if (done.length > 0) {
+    lines.push('### 已完成');
+    lines.push('');
+    for (const r of done) {
+      lines.push(`- [x] ${todoLine(r)}`);
+    }
+    lines.push('');
+  }
+}
+
+function todoLine(r: RowMap): string {
+  const extra: string[] = [];
+  extra.push(s(r, 'bucket') === 'later' ? '长期' : '今日');
+  if (n(r, 'priority') > 0) {
+    extra.push(`优先级 ${priorityLabel(n(r, 'priority'))}`);
+  }
+  const due: Object | null = r['due_at'];
+  if (typeof due === 'number') {
+    extra.push(`截止 ${formatDateTime(due as number)}`);
+  }
+  const note: string = s(r, 'note');
+  const tail: string = note.length > 0 ? ` —— ${note}` : '';
+  return `${s(r, 'title')}（${extra.join('，')}）${tail}`;
+}
+
+function appendThoughts(lines: string[], rows: RowMap[]): void {
+  if (rows.length === 0) {
+    return;
+  }
+  lines.push('## 想法');
+  lines.push('');
+  for (const r of rows) {
+    const status: string = s(r, 'status') === 'archived' ? '已归档' : '待想';
+    const count: number = n(r, 'think_count');
+    const tail: string = count > 0 ? `（想过 ${count} 次）` : '';
+    lines.push(`- ${dayOf(r, 'created_at')} · [${status}] ${s(r, 'content')}${tail}`);
+  }
+  lines.push('');
+}
+
+function appendHabits(lines: string[], habits: RowMap[], records: RowMap[]): void {
+  const aliveRecs: RowMap[] = [];
+  for (const r of records) {
+    if (isAlive(r)) {
+      aliveRecs.push(r);
+    }
+  }
+  if (habits.length === 0 && aliveRecs.length === 0) {
+    return;
+  }
+  const names: Record<string, string> = {};
+  for (const h of habits) {
+    names[s(h, 'id')] = s(h, 'name');
+  }
+  if (habits.length > 0) {
+    lines.push('## 习惯');
+    lines.push('');
+    for (const h of habits) {
+      const hid: string = s(h, 'id');
+      let count: number = 0;
+      for (const rec of aliveRecs) {
+        if (s(rec, 'habit_id') === hid && n(rec, 'done') === 1) {
+          count++;
+        }
+      }
+      const period: string = s(h, 'period') === 'weekly'
+        ? `每周目标 ${n(h, 'target_times')} 次` : '每天';
+      const remind: string = s(h, 'remind_at');
+      const parts: string[] = [period];
+      if (remind.length > 0) {
+        parts.push(`提醒 ${remind}`);
+      }
+      parts.push(`累计打卡 ${count} 次`);
+      if (n(h, 'archived') === 1) {
+        parts.push('已归档');
+      }
+      lines.push(`- ${s(h, 'name')}（${parts.join('，')}）`);
+    }
+    lines.push('');
+  }
+  if (aliveRecs.length > 0) {
+    lines.push('## 习惯打卡');
+    lines.push('');
+    const sorted: RowMap[] = aliveRecs.slice();
+    sorted.sort((a: RowMap, b: RowMap) => s(b, 'date').localeCompare(s(a, 'date')));
+    for (const rec of sorted) {
+      const name: string = names[s(rec, 'habit_id')] ?? '已删除的习惯';
+      const note: string = s(rec, 'note');
+      const tail: string = note.length > 0 ? `（${note}）` : '';
+      lines.push(`- ${s(rec, 'date')} ${name}：${n(rec, 'done') === 1 ? '已打卡' : '未打卡'}${tail}`);
+    }
+    lines.push('');
+  }
+}
+
+function appendMoods(lines: string[], rows: RowMap[]): void {
+  if (rows.length === 0) {
+    return;
+  }
+  lines.push('## 心情');
+  lines.push('');
+  const sorted: RowMap[] = rows.slice();
+  sorted.sort((a: RowMap, b: RowMap) => s(b, 'date').localeCompare(s(a, 'date')));
+  for (const r of sorted) {
+    const level: number = n(r, 'level');
+    const label: string = level >= 1 && level <= MOOD_LABELS.length ? MOOD_LABELS[level - 1] : `${level}`;
+    const extra: string[] = [];
+    const note: string = s(r, 'note');
+    if (note.length > 0) {
+      extra.push(note);
+    }
+    const tags: string = s(r, 'tags');
+    if (tags.length > 0) {
+      extra.push(`标签：${tags}`);
+    }
+    const tail: string = extra.length > 0 ? `（${extra.join('；')}）` : '';
+    lines.push(`- ${s(r, 'date')} · ${label}${tail}`);
+  }
+  lines.push('');
+}
+
+function appendEvents(lines: string[], rows: RowMap[]): void {
+  if (rows.length === 0) {
+    return;
+  }
+  lines.push('## 日程');
+  lines.push('');
+  const sorted: RowMap[] = rows.slice();
+  sorted.sort((a: RowMap, b: RowMap) => s(a, 'date').localeCompare(s(b, 'date')) || n(a, 'start_at') - n(b, 'start_at'));
+  for (const r of sorted) {
+    const time: string = timeOf(n(r, 'start_at'));
+    const end: string = timeOf(n(r, 'end_at'));
+    const span: string = end.length > 0 ? `${time}–${end}` : time;
+    lines.push(`- ${s(r, 'date')} ${span} ${s(r, 'title')}`);
+  }
+  lines.push('');
+}
+
+function appendPlanRules(lines: string[], rows: RowMap[]): void {
+  if (rows.length === 0) {
+    return;
+  }
+  lines.push('## 重复提醒');
+  lines.push('');
+  for (const r of rows) {
+    const type: string = s(r, 'rule_type');
+    const days: string = s(r, 'days');
+    const parts: string[] = [ruleDaysText(type, days)];
+    parts.push(n(r, 'all_day') === 1 ? '全天' : `提醒 ${s(r, 'remind_at')}`);
+    const start: string = s(r, 'start_date');
+    const end: string = s(r, 'end_date');
+    if (start.length > 0 && end.length > 0) {
+      parts.push(`生效 ${start} 至 ${end}`);
+    } else if (start.length > 0) {
+      parts.push(`${start} 起生效`);
+    } else if (end.length > 0) {
+      parts.push(`生效至 ${end}`);
+    }
+    lines.push(`- ${s(r, 'title')}（${parts.join('，')}）`);
+  }
+  lines.push('');
+}
+
+function appendBooks(lines: string[], rows: RowMap[]): void {
+  if (rows.length === 0) {
+    return;
+  }
+  lines.push('## 书籍');
+  lines.push('');
+  for (const r of rows) {
+    const author: string = s(r, 'author');
+    const pct: number = Math.round(n(r, 'percent') * 100);
+    const head: string = author.length > 0 ? `《${s(r, 'title')}》 ${author}` : `《${s(r, 'title')}》`;
+    lines.push(`- ${head} · 已读 ${pct}% · 第 ${n(r, 'last_chapter') + 1} 章`);
+  }
+  lines.push('');
+}
+
+/* ───────────── 通用小工具 ───────────── */
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : `${n}`;
+}
+
+function formatDateTime(ms: number): string {
+  if (ms <= 0) {
+    return '';
+  }
+  const d: Date = new Date(ms);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ` +
+    `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function timeOf(ms: number): string {
+  if (ms <= 0) {
+    return '';
+  }
+  const d: Date = new Date(ms);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/** 本地日期 YYYY-MM-DD（文件名 / 导出时间用，不用 UTC 避免跨日偏差） */
+function localStamp(): string {
+  const d: Date = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function isAlive(row: RowMap): boolean {
+  const del: Object | null | undefined = row['deleted_at'];
+  return del === null || del === undefined;
+}
+
+function rowsOf(data: Record<string, RowMap[]>, table: string): RowMap[] {
+  const rows: RowMap[] | undefined = data[table];
+  return rows === undefined ? [] : rows;
+}
+
+function aliveOf(data: Record<string, RowMap[]>, table: string): RowMap[] {
+  const out: RowMap[] = [];
+  for (const r of rowsOf(data, table)) {
+    if (isAlive(r)) {
+      out.push(r);
+    }
+  }
+  return out;
+}
+
+function s(row: RowMap, key: string): string {
+  const v: Object | null | undefined = row[key];
+  if (v === null || v === undefined) {
+    return '';
+  }
+  if (typeof v === 'string') {
+    return v as string;
+  }
+  if (typeof v === 'number') {
+    return `${v as number}`;
+  }
+  return '';
+}
+
+function n(row: RowMap, key: string): number {
+  const v: Object | null | undefined = row[key];
+  if (typeof v === 'number') {
+    return v as number;
+  }
+  return 0;
+}
+
+function dayOf(row: RowMap, key: string): string {
+  const ms: number = n(row, key);
+  const text: string = formatDateTime(ms);
+  return text.length >= 10 ? text.substring(0, 10) : text;
+}
+
+function entryTypeLabel(type: string): string {
+  if (type === 'quote') {
+    return '语录';
+  }
+  if (type === 'snippet') {
+    return '剪藏';
+  }
+  if (type === 'note') {
+    return '手记';
+  }
+  return type;
+}
+
+function ruleDaysText(ruleType: string, days: string): string {
+  const raw: string[] = days.split(',');
+  const parts: string[] = [];
+  for (const item of raw) {
+    const d: number = Number(item);
+    if (Number.isNaN(d)) {
+      continue;
+    }
+    if (ruleType === 'week_days') {
+      if (d >= 1 && d <= 7) {
+        parts.push(WEEK_LABELS[d]);
+      }
+    } else {
+      parts.push(`${d} 号`);
+    }
+  }
+  const body: string = parts.length > 0 ? parts.join('、') : days;
+  return ruleType === 'week_days' ? `每周 ${body}` : `每月 ${body}`;
+}
+
+/* ───────────── 文件保存 ───────────── */
 
 /** 写沙箱临时文件 → 系统保存选择器 → 复制到用户选的位置 */
 async function saveText(
@@ -174,7 +779,75 @@ async function saveText(
     fileIo.closeSync(dst);
     return { ok: true, message: '已保存到你选的位置。' };
   } catch (err) {
-    const e: BusinessError = err as BusinessError;
+    return { ok: false, message: '保存失败，请换个位置重试。' };
+  }
+}
+
+/** 一次保存多个文件（分析数据导出用）：一次选目录，按 newFileNames 顺序逐个写入 */
+async function saveFiles(context: common.UIAbilityContext, files: OutFile[]): Promise<ExportResult> {
+  const tmpDir: string = `${context.filesDir}/export`;
+  try {
+    fileIo.mkdirSync(tmpDir, true);
+  } catch (err) {
+    // 目录已存在
+  }
+  const stamp: number = Date.now();
+  const tmps: string[] = [];
+  const names: string[] = [];
+  for (let i = 0; i < files.length; i++) {
+    const tmp: string = `${tmpDir}/export_${stamp}_${i}${files[i].suffix}`;
+    let file: fileIo.File | null = null;
+    try {
+      file = fileIo.openSync(tmp, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      fileIo.writeSync(file.fd, files[i].content);
+      fileIo.closeSync(file);
+      tmps.push(tmp);
+      names.push(files[i].name);
+    } catch (err) {
+      if (file !== null) {
+        try {
+          fileIo.closeSync(file);
+        } catch (e) {
+          // 忽略关闭失败
+        }
+      }
+      return { ok: false, message: '写入临时文件失败。' };
+    }
+  }
+
+  try {
+    const options: picker.DocumentSaveOptions = { newFileNames: names };
+    const savePicker = new picker.DocumentViewPicker(context);
+    const uris: string[] = await savePicker.save(options);
+    if (uris.length === 0) {
+      return { ok: false, message: '没有选择保存位置。' };
+    }
+    let saved: number = 0;
+    const total: number = uris.length < tmps.length ? uris.length : tmps.length;
+    for (let i = 0; i < total; i++) {
+      let src: fileIo.File | null = null;
+      let dst: fileIo.File | null = null;
+      try {
+        src = fileIo.openSync(tmps[i], fileIo.OpenMode.READ_ONLY);
+        dst = fileIo.openSync(uris[i], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+        fileIo.copyFileSync(src.fd, dst.fd);
+        saved++;
+      } catch (err) {
+        // 单个文件失败不影响其余
+      } finally {
+        if (src !== null) {
+          fileIo.closeSync(src);
+        }
+        if (dst !== null) {
+          fileIo.closeSync(dst);
+        }
+      }
+    }
+    if (saved === 0) {
+      return { ok: false, message: '保存失败，请换个位置重试。' };
+    }
+    return { ok: true, message: `已保存 ${saved} 个文件到你选的位置。` };
+  } catch (err) {
     return { ok: false, message: '保存失败，请换个位置重试。' };
   }
 }

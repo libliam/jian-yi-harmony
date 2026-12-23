@@ -19,7 +19,7 @@ const META_PREF: string = 'jianyi_meta';
 const ENC_FLAG_KEY: string = 'db_encrypted_v1';
 
 /** 每次改表结构，版本号 +1，并在 migrate() 里追加一段；禁止直接改建表语句 */
-const DB_VERSION: number = 5;
+export const DB_VERSION: number = 5;
 
 /**
  * 建表语句

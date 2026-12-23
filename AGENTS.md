@@ -87,7 +87,8 @@
 
 1. `module.json5` 声明 `ohos.permission.PUBLISH_AGENT_REMINDER`（配 `$string:reminder_permission_reason`）；
 2. 用户通知授权：`notificationManager.isNotificationEnabledSync()` 检查、`requestEnableNotification(context)` 弹窗。**用户拒绝后系统不会再弹窗**，只能文字引导去系统设置，别反复调用；
-3. **AGC 项目设置 → 开放能力管理 → 勾选「代理提醒」→ 重新生成 Profile → 手动签名**。自动签名不带这个管控能力，权限不生效、配额为 0，表现就是 `publishReminder` 报 1700002。真机调试前一定要先确认这一步。
+3. **AGC 代理提醒能力审批通过 + 重新生成 Profile**。能力未写入 Profile 时权限不生效、配额为 0，表现就是 `publishReminder` 报 1700002 + HiLog `VerifyCloudCapability failed ... capability = reminder_capability`。真机调试前一定要先确认这一步。
+   - **2026-12-23 更正**：自动签名**也能带管控能力**，不必手动签名。旧 Profile 不带能力只是因为生成于能力开通之前（本机旧缓存 12-17，审批通过 12-22）。在 DevEco `File → Project Structure → Signing Configs` 取消再重新勾选 `Automatically generate signature` → Apply，IDE 会向 AGC 重新申请 Profile，新 Profile 的 `app-services-capabilities` 里会出现 `com.huawei.service.notification.agentreminder`，装机后 `VerifyCloudCapability success`、开关保持打开、拿到 reminderId。换签名后通知授权弹窗会再弹一次，需重新点「允许」。
 
 接口已核对（本工程 API 24）：`notificationManager` 从 `@kit.NotificationKit` 导入，`reminderAgentManager` 从 `@kit.BackgroundTasksKit` 导入；`ReminderRequestAlarm` 用 `hour/minute/daysOfWeek[1..7]` 做每日重复，`ReminderRequestCalendar` 用 `dateTime` 做一次性提醒；`publishReminder(req).then((id: number) => ...)` 返回 reminderId，**`cancelReminder(id)` 有 Promise 重载**（官方 V14 指南已确认，可直接 `await`）。
 `actionButton` 在不同资料里有 `actionButton` / `actionButtons` 单复数差异，本项目暂不使用这个可选字段，避免卡在字段名上。
@@ -526,6 +527,20 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 
 **真机调试补充**：`uitest longClick` 偶发失效（长按后菜单不出现），再发一次即可；删除规则有二次确认弹层，别以为点一次「删除」就完事。今日页 Scroll 按需渲染，屏幕外的「今日安排」区块要 `uiInput swipe` 滚下去才进 dumpLayout。`hvigor assembleHap` BUILD SUCCESSFUL，只有存量警告。
 
+### 3.31 备份补全 + 从备份恢复 + 分析数据导出（2026-12-23）
+
+**背景**：用户问「后续迭代数据会不会丢、导出备份正不正常」，查证发现 `DataExport` 的 `BackupPayload` 还是 v1/v2 时的 9 张表，**漏了 v3 `excerpt`（阅读摘录）和 v4 `plan_rule`（重复提醒）**，且只有导出、没有恢复入口。
+
+**改法**：
+- 新增 `common/BackupSchema.ets` 作为**表清单单一事实来源**（11 张表 + 列白名单 + 写入顺序，`habit_record` 放最后）。以后加表 / 加列只改这里，全量 JSON、CSV、Markdown、恢复自动跟上。
+- `common/DataExport.ets`：`exportAllData` 带 `meta`（`app/schemaVersion/exportedAt/exportedAtMs`）并导出全部 11 张表（含软删除行，保证覆盖恢复完整）；新增 `exportAnalysisData`：每张表一个 CSV（UTF-8、中文列头、时间列转 `YYYY-MM-DD HH:mm`、RFC 4180 转义）+ 一份 Markdown 总览，一次 `DocumentSaveOptions.newFileNames` 传 12 个文件名、一次选目录逐个 copy。CSV/MD 只含未删除记录。
+- 新增 `common/DataImport.ets`：`pickBackupText`（DocumentViewPicker.select `.json`，限 50 MB）→ `parseBackup`（校验结构，老备份缺表 / 多列都容忍）→ `restoreBackup` 支持**合并**（保留现有，按 id 去重只补缺）与**覆盖**（清空全部表后完整写回，含软删除标记）。列按白名单过滤，未知列忽略、缺列走默认值；`habit_record` 找不到所属习惯的孤儿行跳过；整次恢复单事务，失败整体回滚；覆盖前先取消现有习惯 / 日程 / 规则通知，恢复后重排待办汇总 / 习惯 / 日程 / 规则提醒并 `bumpRevision()`。
+- `SettingsView` 数据区三行：导出全部数据备份 / 导出分析数据 / 从备份恢复。恢复用 `promptAction.showDialog` 三按钮（取消 / 合并 / 覆盖），选覆盖再弹 `showAlertDialog` 二次确认。
+
+**踩坑（重要）**：`restoreBackup` 最初在事务内用 `SELECT COUNT(*)` 前后差值统计写入条数，结果每次都报「写入 0 条」——**实测 RDB 事务内的 `querySql` 看不到本事务未提交的写入**（提交后才可见）。改为事务外取基准、提交后再统计差值才准。
+
+**真机已验（2026-12-23，连机装包）**：JSON 备份保存成功且含 11 张表 + meta；分析导出 12 个文件（11 CSV + 1 MD）全部落盘、转义与时间格式正确；推送含 11 张表 15 条（含 1 条孤儿打卡记录、1 条软删除语录）的测试备份 → 合并（首次写入 14 / 跳过 1，二次合并 0 / 15 幂等）→ 覆盖（写入 14 / 跳过 1，旧数据清空）→ 今日页显示恢复的微光 / 待办 / 习惯连续 2 天 → 再导出 JSON 确认 `excerpt`、`plan_rule`、软删除行、REAL 进度均完整；测试后已用备份覆盖回原状态并清理下载目录测试文件。**未验**：恢复后系统通知是否真的重排（当前 AGC 未开通，静默跳过）、多文件选择器在其它机型上的表现。另：选择器保存确认按钮是右上角无文字的勾（id `dialog_confirm`，约 1147,262），不要点底部提示区（会穿透到应用底下的 tab）。
+
 ## 4. 系统能力清单（当前状态）
 
 | 能力 | 状态 | 说明 |
@@ -542,7 +557,7 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 | 通知提醒 | 🔴 代码就绪，被 AGC 代理提醒阻塞 | `Reminder.ets`：每晚 20:30 代理提醒 + 设置页开关（3.18）；`BizReminder.ets`：待办汇总 / 习惯每日 / 日程一次性 / `plan_rule` 多时刻（3.30 已预留 `syncPlanRuleReminders`）；`NotifyLaunch.ets` 点通知直达录入弹层（3.4）。**12-04 真机实测**：系统通知权限全开，但发布报 `VerifyCloudCapability failed, capability = reminder_capability` + 配额 `limit[0]`（1700002）——AGC「代理提醒」未开通，DevEco 自动签名 Profile 不带该能力。**需用户去 AGC 申请通过 → 重签 Profile → 手动签名打包；代码侧无需再改** |
 | 桌面图标 / 启动窗口 | ✅ 已做，真机已确认 | 分层图标两层 1024² + `startIcon` 152²，纸墨风三方案可切换；11-13 用户确认桌面图标已变成简牍方案，见 3.5 |
 | 电子书正文 | 🟡 二次进入黑屏已复验，字号/夜间设置待复验 | picker 导入本地书→解析入库→ReadPageComponent 渲染→进度回写；12-03 加 `releaseBook` 修二次进入黑屏 + 字号/夜间设置面板（3.17）；12-04 真机顺带确认返回书架正常、**二次进书进度接上**（第 11 页 / 34，32%），并验过页边距三档（3.26）。字号 / 夜间 / 行距 / 翻页面板的设置落地未单独复验 |
-| 云备份与导出 | 🟡 已实现导出，待真机验证 | 系统云备份走 `EntryBackupAbility` 骨架（框架自动备份沙箱，空实现即可）；主动导出走 `common/DataExport.ets`（月度小结 txt 在回顾页顶部 + 全量 JSON 在设置页，见 3.15 / 3.18） |
+| 云备份与导出 | ✅ 已做，真机已验（12-23） | 系统云备份走 `EntryBackupAbility` 骨架；主动导出走 `common/DataExport.ets`（月度小结 txt 在回顾页顶部 + 全量 JSON 11 表 + 分析 CSV/Markdown 在设置页）；恢复走 `common/DataImport.ets`（合并 / 覆盖），表清单在 `common/BackupSchema.ets`。见 3.15 / 3.18 / 3.31 |
 | 独立设置页 | ✅ 已做并真机确认 | 主页右上角小齿轮 → SettingsPage，收拢应用锁 / 全量备份 / 每晚提醒三项；原散落位置移除。见 3.18 |
 | 微光 · 随手记与回顾 | 🟡 真机已能运行，补标待复验 | `growth` 表 + 今日页一步录入 + 独立回顾页 + 搜索接入；11-16 用户真机确认 DB v2 迁移、页面跳转、录入都正常，仅回顾页补标无反应（ForEach key，见 3.7，已修未复验）。设计取舍见 3.6 |
 | 桌面服务卡片 / 图标快捷方式 | 🟡 已实现，待真机验证 | 「简忆·今日」2*2 卡片显示今日待办三条 + 剩余件数，点卡片直达待办录入；图标长按「记一笔 / 加待办」直达录入。见 3.13 |

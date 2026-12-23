@@ -11,7 +11,11 @@ import { closeSettings } from '../common/Bus';
 import {
   isLockEnabled, setLockEnabled, hasBiometric, hasPin, setPin
 } from '../common/AppLock';
-import { exportAllData, ExportResult } from '../common/DataExport';
+import { exportAllData, exportAnalysisData, ExportResult } from '../common/DataExport';
+import {
+  pickBackupText, parseBackup, summarizeBackup, restoreBackup,
+  BackupData, PickResult, BackupParse, RestoreResult, RESTORE_MERGE, RESTORE_OVERWRITE
+} from '../common/DataImport';
 import {
   isReviewEnabled, enableReview, disableReview, REVIEW_HOUR, REVIEW_MINUTE
 } from '../common/Reminder';
@@ -161,6 +165,94 @@ export struct SettingsView {
       this.say(result.message, !result.ok);
     } catch (err) {
       this.say('导出失败，请重试。', true);
+    }
+  }
+
+  /** 分析用导出：每张表一个 CSV + 一份 Markdown 总览 */
+  private async exportAnalysis(): Promise<void> {
+    try {
+      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      const result: ExportResult = await exportAnalysisData(ctx);
+      this.say(result.message, !result.ok);
+    } catch (err) {
+      this.say('导出失败，请重试。', true);
+    }
+  }
+
+  /** 从备份恢复：选文件 → 校验 → 让用户选合并 / 覆盖 */
+  private async importBackup(): Promise<void> {
+    try {
+      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      const picked: PickResult = await pickBackupText(ctx);
+      if (picked.cancelled) {
+        return;
+      }
+      if (!picked.ok) {
+        this.say(picked.message, true);
+        return;
+      }
+      const parsed: BackupParse = parseBackup(picked.text);
+      if (!parsed.ok || parsed.data === null) {
+        this.say(parsed.message, true);
+        return;
+      }
+      const data: BackupData = parsed.data;
+      const summary: string = summarizeBackup(data);
+      let index: number = -1;
+      try {
+        const choice = await this.getUIContext().getPromptAction().showDialog({
+          title: '从备份恢复',
+          message: `${summary}\n\n合并：保留现有数据，只补库里没有的记录。\n覆盖：清空当前全部数据后按备份完整还原。`,
+          buttons: [
+            { text: '取消', color: C.ink3 },
+            { text: '合并', color: C.ink },
+            { text: '覆盖', color: C.cinnabar }
+          ]
+        });
+        index = choice.index;
+      } catch (e) {
+        return;
+      }
+      if (index === 1) {
+        await this.runRestore(ctx, data, RESTORE_MERGE);
+      } else if (index === 2) {
+        this.confirmOverwrite(ctx, data);
+      }
+    } catch (err) {
+      this.say('恢复失败，请重试。', true);
+    }
+  }
+
+  /** 覆盖是不可撤销操作，再确认一次 */
+  private confirmOverwrite(ctx: common.UIAbilityContext, data: BackupData): void {
+    this.getUIContext().showAlertDialog({
+      title: '覆盖当前全部数据？',
+      message: '当前设备上的所有记录会被清空，然后按这份备份完整还原，无法撤销。',
+      autoCancel: true,
+      alignment: DialogAlignment.Bottom,
+      primaryButton: { value: '再想想', action: () => {} },
+      secondaryButton: {
+        value: '清空并恢复',
+        fontColor: C.cinnabar,
+        action: () => {
+          this.runRestore(ctx, data, RESTORE_OVERWRITE).catch(() => {});
+        }
+      }
+    });
+  }
+
+  private async runRestore(ctx: common.UIAbilityContext, data: BackupData, mode: string): Promise<void> {
+    this.say('正在恢复…', false);
+    try {
+      const result: RestoreResult = await restoreBackup(ctx, data, mode);
+      if (!result.ok) {
+        this.say(result.message, true);
+        return;
+      }
+      const skipped: string = result.skipped > 0 ? `，跳过 ${result.skipped} 条（已存在或无效）` : '';
+      this.say(`恢复完成：写入 ${result.inserted} 条${skipped}。`, false);
+    } catch (err) {
+      this.say('恢复失败，请重试。', true);
     }
   }
 
@@ -349,7 +441,7 @@ export struct SettingsView {
             Text('导出全部数据备份')
               .fontSize(12)
               .fontColor(C.ink2)
-            Text('把所有记录打包成一个 JSON 文件')
+            Text('全部记录打包成一个 JSON 文件，可用于换机或恢复')
               .fontSize(10.5)
               .fontColor(C.ink3)
               .margin({ top: 5 })
@@ -367,6 +459,58 @@ export struct SettingsView {
         .border({ width: 1, color: C.ruleSoft })
         .alignItems(VerticalAlign.Center)
         .onClick(() => this.exportBackup())
+
+        Row() {
+          Column() {
+            Text('导出分析数据')
+              .fontSize(12)
+              .fontColor(C.ink2)
+            Text('每类记录一个 CSV 表格，加一份 Markdown 总览')
+              .fontSize(10.5)
+              .fontColor(C.ink3)
+              .margin({ top: 5 })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Text('›')
+            .fontSize(18)
+            .fontColor(C.ink3)
+        }
+        .width('100%')
+        .padding(14)
+        .margin({ top: 8 })
+        .borderRadius(14)
+        .backgroundColor(C.paper2)
+        .border({ width: 1, color: C.ruleSoft })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => this.exportAnalysis())
+
+        Row() {
+          Column() {
+            Text('从备份恢复')
+              .fontSize(12)
+              .fontColor(C.ink2)
+            Text('选一个 JSON 备份，合并补齐或覆盖还原')
+              .fontSize(10.5)
+              .fontColor(C.ink3)
+              .margin({ top: 5 })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Text('›')
+            .fontSize(18)
+            .fontColor(C.ink3)
+        }
+        .width('100%')
+        .padding(14)
+        .margin({ top: 8 })
+        .borderRadius(14)
+        .backgroundColor(C.paper2)
+        .border({ width: 1, color: C.ruleSoft })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.importBackup().catch(() => this.say('恢复失败，请重试。', true));
+        })
 
         Text('提醒')
           .fontSize(10.5)
@@ -387,7 +531,7 @@ export struct SettingsView {
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
-          Toggle({ type: ToggleType.Switch, isOn: this.reviewOn })
+          Toggle({ type: ToggleType.Switch, isOn: $$this.reviewOn })
             .selectedColor(C.cinnabar)
             .width(40)
             .height(22)

@@ -16,6 +16,7 @@ import { picker, fileIo } from '@kit.CoreFileKit';
 import { relationalStore } from '@kit.ArkData';
 import { db, DB_VERSION } from '../db/JianYiDb';
 import { BACKUP_TABLES, labelOf } from './BackupSchema';
+import { markBackupDone } from './BackupReminder';
 import { GrowthSummary } from './GrowthAnalysis';
 import { compareText, newCategoryText } from './GrowthAnalysis';
 import { categoryLabel } from './GrowthTag';
@@ -231,7 +232,11 @@ export async function exportAllData(context: common.UIAbilityContext): Promise<E
     for (const def of BACKUP_TABLES) {
       payload[def.name] = await queryAll(def.name);
     }
-    return saveText(context, JSON.stringify(payload), `简忆-数据备份-${localStamp()}.json`, '.json');
+    const result: ExportResult = await saveText(context, JSON.stringify(payload), `简忆-数据备份-${localStamp()}.json`, '.json');
+    if (result.ok) {
+      await markBackupDone(context);
+    }
+    return result;
   } catch (err) {
     return { ok: false, message: '读取数据时出错，导出取消。' };
   }

@@ -541,13 +541,30 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 
 **真机已验（2026-12-23，连机装包）**：JSON 备份保存成功且含 11 张表 + meta；分析导出 12 个文件（11 CSV + 1 MD）全部落盘、转义与时间格式正确；推送含 11 张表 15 条（含 1 条孤儿打卡记录、1 条软删除语录）的测试备份 → 合并（首次写入 14 / 跳过 1，二次合并 0 / 15 幂等）→ 覆盖（写入 14 / 跳过 1，旧数据清空）→ 今日页显示恢复的微光 / 待办 / 习惯连续 2 天 → 再导出 JSON 确认 `excerpt`、`plan_rule`、软删除行、REAL 进度均完整；测试后已用备份覆盖回原状态并清理下载目录测试文件。**未验**：恢复后系统通知是否真的重排（当前 AGC 未开通，静默跳过）、多文件选择器在其它机型上的表现。另：选择器保存确认按钮是右上角无文字的勾（id `dialog_confirm`，约 1147,262），不要点底部提示区（会穿透到应用底下的 tab）。
 
+### 3.32 应用锁生物识别：401 根因是系统不支持「人脸+指纹」组合（2026-12-23，真机已验）
+
+**现象**：用户点锁屏页「指纹 / 面容解锁」直接提示失败，认证面板根本不弹。日志 `JianYiAuth: auth started ... / onResult code=401` 同一毫秒成对出现。
+
+**根因（真机 hilog 实证）**：`hilog -r` 后复现，系统侧日志：
+`USER_AUTH_SA: [CheckAuthWidgetParam] only face+finger not support` → `AuthWidget ... check permission and auth widget param failed` → 回调 401。
+系统统一认证控件只支持：单类型（PIN / FACE / FINGERPRINT）、生物识别+锁屏口令、人脸+指纹+锁屏口令、生物识别+自定义导航按键（API 18+）；**不支持纯 `[FACE, FINGERPRINT]`**，传了直接 401 拒绝、面板不弹。旧代码同样写死 `[FACE, FINGERPRINT]`，所以真机上一直是这个原因。
+
+**修法**：
+- `common/AppLock.ets`：`probeOne()` 用 `getAvailableStatus` 逐类型探测；`planAuth()` 只选**一种**类型（指纹 ATL2 → 人脸 ATL2 → 指纹 ATL1 → 人脸 ATL1）；`authenticate` 不再传组合；`activeInstance` 模块级持有并在新认证前 `cancel()` 旧实例；`onResult` 日志打 code。
+- `pages/LockPage.ets`：密码输入为主，`hasBiometric()` 为真时按钮下方显示「指纹 / 面容解锁」辅助入口；失败/取消/未录入映射成中文提示，可继续输密码。
+- `view/SettingsView.ets`：副标题按设备能力加「，也可用指纹 / 面容解锁」；`module.json5` + `string.json` 加回 `ohos.permission.ACCESS_BIOMETRIC`。
+
+**真机已验（2026-12-23，ALN-AL00 / OpenHarmony 7.0.0.130 / API 26）**：设锁后冷启动进锁屏页 → 点「指纹 / 面容解锁」→ 日志 `auth started types=4 atl=20000`、系统控件弹出「请验证指纹 · 简忆 · 解锁」（`UserAuthWidget start`）→ 指纹通过 `onResult code=12500000` → `unlock success, pop lock page` 回主页。**未验**：识别失败/取消各分支的提示文案、只有人脸可用（无指纹）的机型、ATL1 降级路径。
+
+**教训**：`UserAuthResult.result` 不一定是 `UserAuthResultCode` 枚举值；出现 401 要清日志后抓 `USER_AUTH_SA` 看系统侧拒绝原因。
+
 ## 4. 系统能力清单（当前状态）
 
 | 能力 | 状态 | 说明 |
 |---|---|---|
 | 系统返回键 / 侧滑返回 | ✅ 已接，行为已真机确认 | 搜索页 / 二级页由系统页面栈自动 pop；`Index.onBackPress` 管录入弹层、回今日、二次退出 Toast；11-13 真机确认逐层返回与退出提示 |
 | 数据安全：数据库加密 | 🟡 已实现，待真机验证 | `StoreConfig.encrypt:true` + `SecurityLevel.S4`；老库走 `rekeyEx()` 原地加密不丢数据，失败降级保可用；见 3.16 |
-| 应用锁（指纹 / 面容 / 密码） | 🟡 密码路径已真机验，生物识别 / 忘记密码待验 | 系统 `userAuth` 原生认证 + 独立 LockPage 吞返回键；12-03 修 router.back 卡死（3.17）；12-04 加 6 位 PIN 回退（SHA-256+salt，不明文）+ 忘记密码重设 + `lock_fix_v2` 一次性救急（3.28）。**12-04 16:12 真机验过**：救急进主页 → 设 PIN → 冷启动锁屏 → 密码解锁回主页，并修掉 `submitPin` 落盘 bug。生物识别解锁 / 忘记密码重设两条支路未上机 |
+| 应用锁（密码为主 + 指纹 / 面容辅助） | ✅ 真机已验（12-23） | 独立 LockPage 吞返回键；6 位密码（SHA-256+salt，不明文）为主，系统 `userAuth` 生物识别为辅、失败可退回密码；忘记密码不做找回，只提示「只能卸载重装、数据清空」。**12-23 修掉生物识别一直失败**：根因是系统不支持纯 `[FACE, FINGERPRINT]` 组合（回调 401、面板不弹），改 `planAuth()` 只选单类型（优先指纹）；真机验证弹「请验证指纹」→ 通过 `12500000` 解锁回主页（3.32）。12-04 已验密码解锁与 `lock_fix_v2` 救急（3.28） |
 | 真实页面栈与系统转场 | ✅ 已做并真机确认（router） | **7 个** `@Entry` 页面（Index / Search / Sub / Growth / Reader / Lock / Settings）+ `main_pages.json`；`UIContext.getRouter()` push / back |
 | 前后台 / 页面生命周期 | 🟡 部分 | `EntryAbility` 有 onForeground/onBackground、onCreate 预热 DB；三个页面 `onPageShow` 挂 UIContext，Index 回来刷新数据 |
 | 本地持久化 | ✅ | RelationalStore + Preferences，断网可用 |

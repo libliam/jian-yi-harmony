@@ -7,7 +7,7 @@
  */
 
 import { C } from '../common/Theme';
-import { attachUiContext, closeSheet } from '../common/Bus';
+import { attachUiContext, closeSheet, guardLock } from '../common/Bus';
 import { GrowthView } from '../view/GrowthView';
 import { QuickSheet } from '../view/QuickSheet';
 
@@ -18,6 +18,7 @@ struct GrowthPage {
 
   onPageShow(): void {
     attachUiContext(this.getUIContext());
+    guardLock();
   }
 
   onBackPress(): boolean {

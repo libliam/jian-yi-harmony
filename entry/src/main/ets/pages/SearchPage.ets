@@ -6,7 +6,7 @@
  */
 
 import { C } from '../common/Theme';
-import { attachUiContext } from '../common/Bus';
+import { attachUiContext, guardLock } from '../common/Bus';
 import { SearchPanel } from '../view/SearchPanel';
 
 @Entry
@@ -14,6 +14,7 @@ import { SearchPanel } from '../view/SearchPanel';
 struct SearchPage {
   onPageShow(): void {
     attachUiContext(this.getUIContext());
+    guardLock();
   }
 
   build() {

@@ -31,7 +31,7 @@ import { ReadPageComponent, readerCore } from '@kit.ReaderKit';
 import { bookParser } from '@kit.ReaderKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { C, S, SERIF } from '../common/Theme';
-import { attachUiContext, bumpRevision, clearExcerptJump, EXCERPT_JUMP_KEY } from '../common/Bus';
+import { attachUiContext, bumpRevision, clearExcerptJump, EXCERPT_JUMP_KEY, guardLock } from '../common/Bus';
 import { handlerFor } from '../common/BookImport';
 import { getBook, updateProgress } from '../db/BookRepo';
 import { BookRow } from '../db/Models';
@@ -308,6 +308,7 @@ struct ReaderPage {
 
   onPageShow(): void {
     attachUiContext(this.getUIContext());
+    guardLock();
   }
 
   /** 退出阅读页必须释放 Reader Kit 占用的书资源，否则二次进入会黑屏 */

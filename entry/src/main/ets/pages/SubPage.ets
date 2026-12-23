@@ -7,7 +7,7 @@
  */
 
 import { C } from '../common/Theme';
-import { attachUiContext, closeSheet } from '../common/Bus';
+import { attachUiContext, closeSheet, guardLock } from '../common/Bus';
 import { SubPages } from '../view/SubPages';
 import { QuickSheet } from '../view/QuickSheet';
 
@@ -18,6 +18,7 @@ struct SubPage {
 
   onPageShow(): void {
     attachUiContext(this.getUIContext());
+    guardLock();
   }
 
   /** 弹层优先于页面出栈：先关弹层，再按一次才由系统返回主页面 */

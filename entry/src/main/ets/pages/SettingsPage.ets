@@ -6,7 +6,7 @@
  */
 
 import { C } from '../common/Theme';
-import { attachUiContext } from '../common/Bus';
+import { attachUiContext, guardLock } from '../common/Bus';
 import { SettingsView } from '../view/SettingsView';
 
 @Entry
@@ -14,6 +14,7 @@ import { SettingsView } from '../view/SettingsView';
 struct SettingsPage {
   onPageShow(): void {
     attachUiContext(this.getUIContext());
+    guardLock();
   }
 
   build() {

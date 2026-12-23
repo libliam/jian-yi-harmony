@@ -1,16 +1,18 @@
 /**
  * 简忆 · 应用锁
  *
- * 用系统 userAuth 拉起原生人脸 / 指纹认证（不是自绘假锁）。
+ * 解锁方式：6 位数字密码（主）+ 系统原生指纹 / 面容（辅助，设备支持时）。
+ * 生物识别只作为额外入口，密码永远可用；识别失败 / 未录入直接退回密码。
+ *
  * 两块状态：
  * - 开关「是否启用应用锁」落 Preferences，重启仍在；
  * - 「当前是否已锁」落 AppStorage('appLocked')，页面与 Ability 共享同一份，
- *   LockPage 认证成功后清掉，Index 才可交互。
+ *   LockPage 校验成功后清掉，Index 才可交互。
  *
  * 触发时机（遵循系统生命周期，不用自绘按钮糊弄）：
  * - Ability 退回后台 → 立即置锁；
  * - Ability 回前台 / 冷启动 → 若开关开着，页面停在 LockPage；
- * - 系统返回键在 LockPage 被吞掉，认证成功前退不出去。
+ * - 系统返回键在 LockPage 被吞掉，校验成功前退不出去。
  */
 
 import { common } from '@kit.AbilityKit';
@@ -115,58 +117,112 @@ export function unlock(): void {
   AppStorage.setOrCreate<boolean>('appLocked', false);
 }
 
+// ---------------------------------------------------------------------------
+// 系统生物识别（指纹 / 人脸）
+//
+// 2026-12-23 修：旧实现把 FACE + FINGERPRINT 一起写进 authType，只要其中一种
+// 没录入（常见：只录了指纹没录人脸），系统会直接返回 12500010「未录入」，
+// 认证面板根本不弹。现在先逐个探测，只把真正可用的类型传给系统。
+// ---------------------------------------------------------------------------
+
+/** 当前认证实例：必须由模块级变量持有，避免局部变量被回收后收不到回调 */
+let activeInstance: userAuth.UserAuthInstance | null = null;
+
 /**
- * 设备是否录入了可用的人脸 / 指纹（开启开关前先探测，给提示用）。
- * 注意：getAvailableStatus 返回 void，靠抛异常表示不可用（12500010 = 未录入），
+ * 探测某一安全等级下某一种生物识别是否可用。
+ * 注意：getAvailableStatus 返回 void，不可用时抛异常（12500010 未录入等），
  * 所以「调用不抛异常」即代表该方式可用。
  */
-export function hasBiometric(): boolean {
-  const atl: userAuth.AuthTrustLevel = userAuth.AuthTrustLevel.ATL2;
+function probeOne(type: userAuth.UserAuthType, atl: userAuth.AuthTrustLevel): boolean {
   try {
-    userAuth.getAvailableStatus(userAuth.UserAuthType.FACE, atl);
-    return true;
-  } catch (err) {
-    // 人脸不可用，再看指纹
-  }
-  try {
-    userAuth.getAvailableStatus(userAuth.UserAuthType.FINGERPRINT, atl);
+    userAuth.getAvailableStatus(type, atl);
     return true;
   } catch (err) {
     return false;
   }
 }
 
+interface AuthPlan {
+  types: userAuth.UserAuthType[];
+  atl: userAuth.AuthTrustLevel;
+}
+
+/**
+ * 只选一种生物识别类型（优先指纹，其次人脸），优先 ATL2，不可用再退 ATL1。
+ *
+ * 2026-12-23 真机日志：`CheckAuthWidgetParam: only face+finger not support`。
+ * 系统统一认证控件不支持纯「人脸+指纹」组合（只支持单类型，或带锁屏口令的组合），
+ * 传 [FACE, FINGERPRINT] 会被直接拒绝、回调 401，面板根本不弹。
+ */
+function planAuth(): AuthPlan | null {
+  const atl2: userAuth.AuthTrustLevel = userAuth.AuthTrustLevel.ATL2;
+  if (probeOne(userAuth.UserAuthType.FINGERPRINT, atl2)) {
+    return { types: [userAuth.UserAuthType.FINGERPRINT], atl: atl2 };
+  }
+  if (probeOne(userAuth.UserAuthType.FACE, atl2)) {
+    return { types: [userAuth.UserAuthType.FACE], atl: atl2 };
+  }
+  const atl1: userAuth.AuthTrustLevel = userAuth.AuthTrustLevel.ATL1;
+  if (probeOne(userAuth.UserAuthType.FINGERPRINT, atl1)) {
+    return { types: [userAuth.UserAuthType.FINGERPRINT], atl: atl1 };
+  }
+  if (probeOne(userAuth.UserAuthType.FACE, atl1)) {
+    return { types: [userAuth.UserAuthType.FACE], atl: atl1 };
+  }
+  return null;
+}
+
+/** 设备当前是否至少有一种可用的生物识别方式 */
+export function hasBiometric(): boolean {
+  return planAuth() !== null;
+}
+
 /**
  * 拉起系统生物识别。认证结果通过回调返回：
  * - SUCCESS：调用方应 unlock() 并离开锁屏页；
- * - 其它：保持锁定，用户可重试。
+ * - 其它：保持锁定，可重试或改用密码。
  *
- * 每次调用都新建 instance（系统规定一个 instance 只能用一次）。
+ * 每次调用都新建 instance（系统规定一个 instance 只能用一次），
+ * 并先取消上一个未结束的实例。
  */
 export function authenticate(
   uiContext: common.Context,
   onSuccess: () => void,
   onFail: (code: number) => void
 ): void {
-  let instance: userAuth.UserAuthInstance | null = null;
+  const plan: AuthPlan | null = planAuth();
+  if (plan === null) {
+    hilog.info(0x0000, TAG, 'no biometric available');
+    onFail(12500010);
+    return;
+  }
   try {
+    if (activeInstance !== null) {
+      try {
+        activeInstance.cancel();
+      } catch (e) {
+        // 旧实例已结束，忽略
+      }
+      activeInstance = null;
+    }
     const challenge: Uint8Array = new Uint8Array(16);
-    // 简易随机 challenge：每次认证不同即可，防止重放
     for (let i: number = 0; i < challenge.length; i++) {
       challenge[i] = Math.floor(Math.random() * 256);
     }
     const authParam: userAuth.AuthParam = {
       challenge: challenge,
-      authType: [userAuth.UserAuthType.FACE, userAuth.UserAuthType.FINGERPRINT],
-      authTrustLevel: userAuth.AuthTrustLevel.ATL2
+      authType: plan.types,
+      authTrustLevel: plan.atl
     };
     const widgetParam: userAuth.WidgetParam = { title: '简忆 · 解锁' };
-    instance = userAuth.getUserAuthInstance(authParam, widgetParam);
-    // SDK 10+ 的 on('result') 要的是 IAuthCallback：{ onResult(result) }，写法本身正确。
-    // 真机曾出现「认证面板弹出但点解锁无反应」——用日志区分是回调没来还是成功分支没走。
+    const instance: userAuth.UserAuthInstance = userAuth.getUserAuthInstance(authParam, widgetParam);
+    activeInstance = instance;
     const callback: userAuth.IAuthCallback = {
       onResult(result: userAuth.UserAuthResult): void {
         hilog.info(0x0000, TAG, 'onResult code=%{public}d', result.result);
+        if (activeInstance === instance) {
+          activeInstance = null;
+        }
         if (result.result === userAuth.UserAuthResultCode.SUCCESS) {
           onSuccess();
         } else {
@@ -176,10 +232,12 @@ export function authenticate(
     };
     instance.on('result', callback);
     instance.start();
-    hilog.info(0x0000, TAG, 'auth started');
+    hilog.info(0x0000, TAG, 'auth started types=%{public}s atl=%{public}d',
+      plan.types.join(','), plan.atl as number);
   } catch (err) {
     const e = err as BusinessError;
-    hilog.error(0x0000, TAG, 'auth error code=%{public}d', e.code);
+    hilog.error(0x0000, TAG, 'auth error code=%{public}d msg=%{public}s', e.code, e.message);
+    activeInstance = null;
     onFail(e.code);
   }
 }
@@ -187,7 +245,6 @@ export function authenticate(
 // ---------------------------------------------------------------------------
 // 解锁密码（PIN）
 //
-// 生物识别可能失败（手湿、贴膜、没录），必须留一条密码退路。
 // 密码不明文保存：Preferences 里只存 SHA-256(salt + ':' + PIN)，salt 随机生成。
 // 连续失败 5 次锁定 60 秒，避免被穷举。
 // ---------------------------------------------------------------------------

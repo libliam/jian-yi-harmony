@@ -9,9 +9,10 @@ import { common } from '@kit.AbilityKit';
 import { C, S, SERIF } from '../common/Theme';
 import { closeSettings } from '../common/Bus';
 import {
-  isLockEnabled, setLockEnabled, hasBiometric, hasPin, setPin
+  isLockEnabled, setLockEnabled, hasPin, setPin, hasBiometric
 } from '../common/AppLock';
 import { exportAllData, exportAnalysisData, ExportResult } from '../common/DataExport';
+import { readBackupStatus, BackupStatus } from '../common/BackupReminder';
 import {
   pickBackupText, parseBackup, summarizeBackup, restoreBackup,
   BackupData, PickResult, BackupParse, RestoreResult, RESTORE_MERGE, RESTORE_OVERWRITE
@@ -23,9 +24,11 @@ import {
 @Component
 export struct SettingsView {
   @State lockOn: boolean = false;
-  @State biometricReady: boolean = false;
   @State pinReady: boolean = false;
+  @State bioReady: boolean = false;
   @State reviewOn: boolean = false;
+  @State backupText: string = '';
+  @State backupStale: boolean = false;
   @State hint: string = '';
   @State hintError: boolean = false;
   // PIN 设置弹层：开启应用锁时必须先设密码，已开启时可修改
@@ -36,15 +39,22 @@ export struct SettingsView {
   @State pinError: string = '';
 
   async aboutToAppear(): Promise<void> {
-    this.biometricReady = hasBiometric();
     try {
       const ctx: common.Context = getContext(this) as common.Context;
       this.lockOn = await isLockEnabled(ctx);
       this.pinReady = await hasPin(ctx);
+      this.bioReady = hasBiometric();
       this.reviewOn = await isReviewEnabled(ctx);
+      await this.refreshBackupStatus(ctx);
     } catch (err) {
       // 读设置失败就保持默认关闭，不阻断页面
     }
+  }
+
+  private async refreshBackupStatus(ctx: common.Context): Promise<void> {
+    const status: BackupStatus = await readBackupStatus(ctx);
+    this.backupText = status.text;
+    this.backupStale = status.stale;
   }
 
   private say(text: string, error: boolean): void {
@@ -52,14 +62,9 @@ export struct SettingsView {
     this.hintError = error;
   }
 
-  /** 应用锁：开启时先设 PIN（指纹失败时的退路），关闭时直接关 */
+  /** 应用锁：开启时先设 6 位密码，关闭时直接关 */
   private async toggleLock(on: boolean): Promise<void> {
     if (on) {
-      if (!this.biometricReady) {
-        this.lockOn = false;
-        this.say('请先在系统设置里录入指纹或面容，再开启应用锁。', true);
-        return;
-      }
       this.pinChanging = false;
       this.pinFirst = '';
       this.pinSecond = '';
@@ -102,13 +107,11 @@ export struct SettingsView {
   }
 
   private lockSubtitle(): string {
-    if (!this.biometricReady) {
-      return '请先在系统设置里录入指纹或面容';
+    const bio: string = this.bioReady ? '，也可用指纹 / 面容解锁' : '';
+    if (this.lockOn) {
+      return '回到简忆时需要输入 6 位密码' + bio;
     }
-    if (this.lockOn && this.pinReady) {
-      return '指纹 / 面容或密码都能解锁';
-    }
-    return '回到简忆时需要验证身份';
+    return '打开简忆时需要输入 6 位密码' + bio;
   }
 
   /** 校验并保存 PIN；新设时顺带开启应用锁 */
@@ -132,7 +135,7 @@ export struct SettingsView {
         this.lockOn = true;
       }
       this.pinSheet = false;
-      this.say(this.pinChanging ? '解锁密码已更新。' : '应用锁已开启，指纹/面容或密码都能解锁。', false);
+      this.say(this.pinChanging ? '解锁密码已更新。' : '应用锁已开启。', false);
     } catch (err) {
       this.pinError = '保存失败，请重试';
     }
@@ -163,6 +166,9 @@ export struct SettingsView {
       const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
       const result: ExportResult = await exportAllData(ctx);
       this.say(result.message, !result.ok);
+      if (result.ok) {
+        await this.refreshBackupStatus(ctx);
+      }
     } catch (err) {
       this.say('导出失败，请重试。', true);
     }
@@ -277,13 +283,16 @@ export struct SettingsView {
           .fontFamily(SERIF)
           .fontColor(C.ink)
           .margin({ bottom: 8 })
-        Text('指纹 / 面容识别失败时可用它解锁，请记牢这 6 位数字。')
+        Text('回到简忆时需要输入这 6 位数字解锁，请记牢。忘记后无法找回，只能卸载重装（会清空本机数据），建议先导出备份。')
           .fontSize(11)
           .fontColor(C.ink3)
           .textAlign(TextAlign.Center)
           .margin({ bottom: 20 })
 
         TextInput({ placeholder: '6 位数字', text: this.pinFirst })
+          .type(InputType.NUMBER_PASSWORD)
+          .enableAutoFill(false)
+          .maxLength(6)
           .fontSize(14)
           .fontColor(C.ink)
           .placeholderColor(C.ink3)
@@ -298,6 +307,9 @@ export struct SettingsView {
           })
 
         TextInput({ placeholder: '再输入一次', text: this.pinSecond })
+          .type(InputType.NUMBER_PASSWORD)
+          .enableAutoFill(false)
+          .maxLength(6)
           .fontSize(14)
           .fontColor(C.ink)
           .placeholderColor(C.ink3)
@@ -385,7 +397,7 @@ export struct SettingsView {
 
         Row() {
           Column() {
-            Text('应用锁（指纹 / 面容 / 密码）')
+            Text('应用锁（6 位密码）')
               .fontSize(12)
               .fontColor(C.ink2)
             Text(this.lockSubtitle())
@@ -437,13 +449,25 @@ export struct SettingsView {
           .margin({ top: 24, bottom: 8 })
 
         Row() {
+          Text('数据只存在这台设备上，卸载简忆会全部清除。换机或卸载前，请先导出一份备份。')
+            .fontSize(10.5)
+            .fontColor(C.cinnabar)
+            .lineHeight(18)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .borderRadius(12)
+        .backgroundColor(C.cinnabarSoft)
+        .margin({ bottom: 8 })
+
+        Row() {
           Column() {
             Text('导出全部数据备份')
               .fontSize(12)
               .fontColor(C.ink2)
-            Text('全部记录打包成一个 JSON 文件，可用于换机或恢复')
+            Text(this.backupText.length > 0 ? this.backupText : '全部记录打包成一个 JSON 文件，可用于换机或恢复')
               .fontSize(10.5)
-              .fontColor(C.ink3)
+              .fontColor(this.backupStale ? C.cinnabar : C.ink3)
               .margin({ top: 5 })
           }
           .alignItems(HorizontalAlign.Start)
@@ -554,7 +578,7 @@ export struct SettingsView {
             .alignSelf(ItemAlign.Start)
         }
 
-        Text('简忆 · 数据都留在这台设备上')
+        Text('简忆 · 数据只留在这台设备上，卸载会清除')
           .fontSize(10.5)
           .fontColor(C.ink3)
           .margin({ top: 40 })

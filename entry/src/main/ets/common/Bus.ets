@@ -210,3 +210,14 @@ export function onLockShown(): void {
 export function onLockGone(): void {
   lockShown = false;
 }
+
+/**
+ * 任意页面回到前台时调用：应用已锁就把锁屏页压到当前页之上。
+ * 二级页（设置 / 搜索 / 二级页 / 回顾 / 阅读）的 onPageShow 不会触发 Index.onPageShow，
+ * 所以每页都要查一次，否则停在二级页时切后台再回来不会上锁。
+ */
+export function guardLock(): void {
+  if (AppStorage.get<boolean>('appLocked') === true) {
+    openLock();
+  }
+}

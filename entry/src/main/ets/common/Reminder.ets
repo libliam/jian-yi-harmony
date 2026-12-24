@@ -23,10 +23,18 @@ const TAG: string = 'Reminder';
 const PREF_NAME: string = 'jianyi_meta';
 const KEY_REMINDER_ID: string = 'review_reminder_id';
 const KEY_REVIEW_ENABLED: string = 'review_enabled';
+const KEY_REVIEW_HOUR: string = 'review_hour';
+const KEY_REVIEW_MINUTE: string = 'review_minute';
 const REVIEW_NOTIFICATION_ID: number = 1001;
 
+/** 默认时刻；老用户 Preferences 里没有自定义时刻时回落到这里 */
 export const REVIEW_HOUR: number = 20;
 export const REVIEW_MINUTE: number = 30;
+
+export interface ReviewTime {
+  hour: number;
+  minute: number;
+}
 
 async function pref(context: common.Context): Promise<preferences.Preferences> {
   const opts: preferences.Options = { name: PREF_NAME };
@@ -56,18 +64,58 @@ export async function isReviewEnabled(context: common.Context): Promise<boolean>
   return p.getSync(KEY_REVIEW_ENABLED, false) === true;
 }
 
-/** 开一个每天固定时刻重复的系统代理提醒；重复开启会先取消旧的，避免叠多条 */
+/** 读取用户自定义的每晚回顾时刻；未设置或值非法时回落 20:30 */
+export async function getReviewTime(context: common.Context): Promise<ReviewTime> {
+  const p: preferences.Preferences = await pref(context);
+  const hour: number = Number(p.getSync(KEY_REVIEW_HOUR, REVIEW_HOUR));
+  const minute: number = Number(p.getSync(KEY_REVIEW_MINUTE, REVIEW_MINUTE));
+  if (hour !== Math.floor(hour) || hour < 0 || hour > 23) {
+    return { hour: REVIEW_HOUR, minute: REVIEW_MINUTE };
+  }
+  if (minute !== Math.floor(minute) || minute < 0 || minute > 59) {
+    return { hour: REVIEW_HOUR, minute: REVIEW_MINUTE };
+  }
+  return { hour: hour, minute: minute };
+}
+
+/**
+ * 修改每晚回顾时刻。已开启时先取消旧提醒再按新时刻重发，开关保持打开；
+ * 未开启时只记住时刻，不擅自打开提醒。返回 false 表示新提醒发布失败。
+ */
+export async function setReviewTime(
+  context: common.UIAbilityContext, hour: number, minute: number
+): Promise<boolean> {
+  if (hour !== Math.floor(hour) || hour < 0 || hour > 23 ||
+      minute !== Math.floor(minute) || minute < 0 || minute > 59) {
+    return false;
+  }
+  const wasOn: boolean = await isReviewEnabled(context);
+  if (wasOn) {
+    await disableReview(context);
+  }
+  const p: preferences.Preferences = await pref(context);
+  await p.put(KEY_REVIEW_HOUR, hour);
+  await p.put(KEY_REVIEW_MINUTE, minute);
+  await p.flush();
+  if (wasOn) {
+    return await enableReview(context);
+  }
+  return true;
+}
+
+/** 开一个每天自定义时刻重复的系统代理提醒；重复开启会先取消旧的，避免叠多条 */
 export async function enableReview(context: common.UIAbilityContext): Promise<boolean> {
   const allowed: boolean = await ensureNotificationEnabled(context);
   if (!allowed) {
     return false;
   }
   await disableReview(context);
+  const time: ReviewTime = await getReviewTime(context);
 
   const req: reminderAgentManager.ReminderRequestAlarm = {
     reminderType: reminderAgentManager.ReminderType.REMINDER_TYPE_ALARM,
-    hour: REVIEW_HOUR,
-    minute: REVIEW_MINUTE,
+    hour: time.hour,
+    minute: time.minute,
     daysOfWeek: [1, 2, 3, 4, 5, 6, 7],
     title: '该回头看看今天了',
     content: '记一句今天的话，顺手看看还没做完的事。',

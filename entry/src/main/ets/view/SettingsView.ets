@@ -18,7 +18,7 @@ import {
   BackupData, PickResult, BackupParse, RestoreResult, RESTORE_MERGE, RESTORE_OVERWRITE
 } from '../common/DataImport';
 import {
-  isReviewEnabled, enableReview, disableReview, REVIEW_HOUR, REVIEW_MINUTE
+  isReviewEnabled, enableReview, disableReview, getReviewTime, setReviewTime, ReviewTime
 } from '../common/Reminder';
 
 @Component
@@ -27,6 +27,8 @@ export struct SettingsView {
   @State pinReady: boolean = false;
   @State bioReady: boolean = false;
   @State reviewOn: boolean = false;
+  @State reviewHour: number = 20;
+  @State reviewMinute: number = 30;
   @State backupText: string = '';
   @State backupStale: boolean = false;
   @State hint: string = '';
@@ -37,6 +39,10 @@ export struct SettingsView {
   @State pinFirst: string = '';
   @State pinSecond: string = '';
   @State pinError: string = '';
+  // 每晚回顾时刻选择弹层
+  @State timeSheet: boolean = false;
+  @State pickHour: number = 20;
+  @State pickMinute: number = 30;
 
   async aboutToAppear(): Promise<void> {
     try {
@@ -45,6 +51,9 @@ export struct SettingsView {
       this.pinReady = await hasPin(ctx);
       this.bioReady = hasBiometric();
       this.reviewOn = await isReviewEnabled(ctx);
+      const t: ReviewTime = await getReviewTime(ctx);
+      this.reviewHour = t.hour;
+      this.reviewMinute = t.minute;
       await this.refreshBackupStatus(ctx);
     } catch (err) {
       // 读设置失败就保持默认关闭，不阻断页面
@@ -157,6 +166,38 @@ export struct SettingsView {
     } catch (err) {
       this.reviewOn = !on;
       this.say('提醒设置没能保存，稍后再试', true);
+    }
+  }
+
+  private pad2(n: number): string {
+    return n < 10 ? `0${n}` : `${n}`;
+  }
+
+  /** 打开每晚回顾时刻选择 */
+  private openReviewTime(): void {
+    this.pickHour = this.reviewHour;
+    this.pickMinute = this.reviewMinute;
+    this.timeSheet = true;
+  }
+
+  /** 保存自定义时刻；已开启时会自动取消旧提醒并按新时刻重发 */
+  private async saveReviewTime(): Promise<void> {
+    try {
+      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      const ok: boolean = await setReviewTime(ctx, this.pickHour, this.pickMinute);
+      this.timeSheet = false;
+      if (!ok) {
+        this.reviewOn = false;
+        this.say('没能重新安排提醒，请检查通知权限后重试', true);
+        return;
+      }
+      this.reviewHour = this.pickHour;
+      this.reviewMinute = this.pickMinute;
+      this.reviewOn = await isReviewEnabled(ctx);
+      this.say(`已设为每天 ${this.reviewHour}:${this.pad2(this.reviewMinute)} 提醒。`, false);
+    } catch (err) {
+      this.timeSheet = false;
+      this.say('提醒时刻没能保存，请重试', true);
     }
   }
 
@@ -369,6 +410,70 @@ export struct SettingsView {
     .alignItems(HorizontalAlign.Center)
   }
 
+  /** 每晚回顾时刻弹层：选完即保存，已开启的提醒会自动改到新时刻 */
+  @Builder
+  ReviewTimeSheet() {
+    Column() {
+      Column() {
+        Text('每晚回顾时刻')
+          .fontSize(16)
+          .fontFamily(SERIF)
+          .fontColor(C.ink)
+          .margin({ bottom: 8 })
+        Text('到点由系统发出提醒，即使没打开简忆也会收到。')
+          .fontSize(11)
+          .fontColor(C.ink3)
+          .textAlign(TextAlign.Center)
+          .margin({ bottom: 16 })
+
+        TimePicker({ selected: new Date(2026, 0, 1, this.pickHour, this.pickMinute) })
+          .useMilitaryTime(true)
+          .width('100%')
+          .height(160)
+          .backgroundColor(C.paper)
+          .disappearTextStyle({ color: C.ink3, font: { size: 13 } })
+          .textStyle({ color: C.ink2, font: { size: 14 } })
+          .selectedTextStyle({ color: C.ink, font: { size: 16, weight: FontWeight.Bold } })
+          .onChange((value: TimePickerResult) => {
+            this.pickHour = value.hour;
+            this.pickMinute = value.minute;
+          })
+
+        Row() {
+          Button('取消')
+            .fontSize(13)
+            .fontColor(C.ink2)
+            .backgroundColor(C.paper3)
+            .borderRadius(S.pill)
+            .layoutWeight(1)
+            .height(42)
+            .margin({ right: 8 })
+            .onClick(() => {
+              this.timeSheet = false;
+            })
+          Button('保存')
+            .fontSize(13)
+            .fontColor(C.paper)
+            .backgroundColor(C.ink)
+            .borderRadius(S.pill)
+            .layoutWeight(1)
+            .height(42)
+            .onClick(() => this.saveReviewTime())
+        }
+        .margin({ top: 20 })
+      }
+      .width('86%')
+      .padding(22)
+      .borderRadius(S.cardRadius)
+      .backgroundColor(C.paper2)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(C.mask)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+  }
+
   build() {
     Stack() {
       Scroll() {
@@ -548,7 +653,7 @@ export struct SettingsView {
             Text('每晚回顾提醒')
               .fontSize(12)
               .fontColor(C.ink2)
-            Text(`每天 ${REVIEW_HOUR}:${REVIEW_MINUTE} 提醒你记一句、收个尾`)
+            Text(`每天 ${this.reviewHour}:${this.pad2(this.reviewMinute)} 提醒你记一句、收个尾`)
               .fontSize(10.5)
               .fontColor(C.ink3)
               .margin({ top: 5 })
@@ -569,6 +674,34 @@ export struct SettingsView {
         .backgroundColor(C.paper2)
         .border({ width: 1, color: C.ruleSoft })
         .alignItems(VerticalAlign.Center)
+
+        Row() {
+          Column() {
+            Text('回顾时刻')
+              .fontSize(12)
+              .fontColor(C.ink2)
+            Text('改时刻后，已开启的提醒会自动重新安排')
+              .fontSize(10.5)
+              .fontColor(C.ink3)
+              .margin({ top: 5 })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Text(`${this.reviewHour}:${this.pad2(this.reviewMinute)}`)
+            .fontSize(13)
+            .fontColor(C.ink)
+          Text('›')
+            .fontSize(18)
+            .fontColor(C.ink3)
+        }
+        .width('100%')
+        .padding(14)
+        .margin({ top: 8 })
+        .borderRadius(14)
+        .backgroundColor(C.paper2)
+        .border({ width: 1, color: C.ruleSoft })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => this.openReviewTime())
 
         if (this.hint.length > 0) {
           Text(this.hint)
@@ -593,6 +726,9 @@ export struct SettingsView {
 
       if (this.pinSheet) {
         this.PinSheet()
+      }
+      if (this.timeSheet) {
+        this.ReviewTimeSheet()
       }
     }
     .width('100%')

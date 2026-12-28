@@ -11,7 +11,7 @@
  * 全部走 AppStorage + UIContext，不引入第三方状态框架，页面之间不互相持有引用（项目规则 2）。
  */
 
-import { router, UIContext } from '@kit.ArkUI';
+import { router, Router, UIContext } from '@kit.ArkUI';
 
 export const REV_KEY: string = 'dbRevision';
 
@@ -24,6 +24,10 @@ export const EDIT_KEY: string = 'uiEditId';
 export const SUB_KEY: string = 'uiSub';
 export const QUOTE_KEY: string = 'uiQuoteId';
 export const PLAN_DATE_KEY: string = 'uiPlanDate';
+/** 待办页待思分段当前看哪一栏：open（在想的）/ archived（想明白的） */
+export const THINK_VIEW_KEY: string = 'uiThinkView';
+/** 语录页是否停在「摘录」入口（今日页点旧摘录时直接切过去） */
+export const QUOTE_EXCERPT_KEY: string = 'uiQuoteExcerpt';
 /**
  * 从摘录跳回原文的锚点，值为 "bookId|chapter|paraIndex"。
  * 拼成字符串而不是塞对象：AppStorage 存对象要额外处理序列化，
@@ -75,6 +79,8 @@ export function ensureUiState(): void {
   AppStorage.setOrCreate<string>(QUOTE_KEY, '');
   AppStorage.setOrCreate<string>(PLAN_DATE_KEY, '');
   AppStorage.setOrCreate<string>(EXCERPT_JUMP_KEY, '');
+  AppStorage.setOrCreate<string>(THINK_VIEW_KEY, 'open');
+  AppStorage.setOrCreate<boolean>(QUOTE_EXCERPT_KEY, false);
 }
 
 export function bumpRevision(): void {
@@ -97,6 +103,41 @@ export function setTodoPane(pane: string): void {
 /** 设置语录页分类；点 chip 和左右滑动都走这里 */
 export function setQuoteChip(chip: string): void {
   AppStorage.setOrCreate<string>(QUOTE_CHIP_KEY, chip);
+}
+
+/** 待思分段切到「在想的 / 想明白的」；结案后自动落到「想明白的」，用户能看见结果 */
+export function setThinkView(view: string): void {
+  AppStorage.setOrCreate<string>(THINK_VIEW_KEY, view);
+}
+
+/** 点旧摘录：切到语录页并停在摘录入口 */
+export function openQuoteExcerpts(): void {
+  AppStorage.setOrCreate<boolean>(QUOTE_EXCERPT_KEY, true);
+  switchTab(1);
+}
+
+/**
+ * 通知 / 桌面快捷方式带 sheet 拉起应用时，弹层只渲染在 Index 上。
+ * 若用户当时停在设置 / 搜索 / 二级页 / 回顾 / 阅读，先把这些页弹回主页，
+ * 否则弹层被压在下面，看起来像「点了没反应」。
+ */
+export function returnToHome(): void {
+  if (uiContext === undefined) {
+    return;
+  }
+  const stack = uiContext.getRouter();
+  try {
+    if (stack.getStackSize() > 1) {
+      backToIndex(stack);
+    }
+  } catch (err) {
+    // 回退失败不影响后面的弹层在首页打开
+  }
+}
+
+function backToIndex(stack: Router): void {
+  const options: router.RouterOptions = { url: 'pages/Index' };
+  stack.back(options);
 }
 
 /** 搜索是独立页面，压入系统页面栈 */

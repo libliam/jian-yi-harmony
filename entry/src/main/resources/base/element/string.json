@@ -41,6 +41,14 @@
       "value": "加待办"
     },
     {
+      "name": "shortcut_new_quote_label",
+      "value": "记一句"
+    },
+    {
+      "name": "shortcut_new_thought_label",
+      "value": "存个想法"
+    },
+    {
       "name": "biometric_permission_reason",
       "value": "用于应用锁：用指纹或面容解锁，保护你的私人记录"
     }

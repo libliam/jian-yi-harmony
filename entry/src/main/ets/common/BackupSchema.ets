@@ -34,7 +34,10 @@ export const BACKUP_TABLES: TableDef[] = [
   {
     name: 'thought',
     label: '想法',
-    columns: ['id', 'content', 'status', 'think_count', 'last_thought_at', 'created_at', 'updated_at', 'deleted_at']
+    columns: [
+      'id', 'content', 'status', 'think_count', 'last_thought_at', 'conclusion', 'created_at', 'updated_at',
+      'deleted_at'
+    ]
   },
   {
     name: 'habit',
@@ -87,6 +90,13 @@ export const BACKUP_TABLES: TableDef[] = [
     name: 'habit_record',
     label: '习惯打卡',
     columns: ['id', 'habit_id', 'date', 'done', 'note', 'updated_at']
+  },
+  {
+    name: 'review',
+    label: '回看排期',
+    columns: [
+      'id', 'source_type', 'source_id', 'level', 'due_at', 'last_seen_at', 'created_at', 'updated_at', 'deleted_at'
+    ]
   }
 ];
 

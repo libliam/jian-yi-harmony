@@ -31,6 +31,38 @@
           }
         }
       ]
+    },
+    {
+      "shortcutId": "shortcut_new_quote",
+      "label": "$string:shortcut_new_quote_label",
+      "icon": "$media:startIcon",
+      "visible": true,
+      "wants": [
+        {
+          "bundleName": "com.libliam.jianyi",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "sheet": "quote"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "shortcut_new_thought",
+      "label": "$string:shortcut_new_thought_label",
+      "icon": "$media:startIcon",
+      "visible": true,
+      "wants": [
+        {
+          "bundleName": "com.libliam.jianyi",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "sheet": "think"
+          }
+        }
+      ]
     }
   ]
 }

@@ -84,6 +84,8 @@ export interface ThoughtRow extends BaseRow {
   /** 点开想过几次 */
   thinkCount: number;
   lastThoughtAt: number | null;
+  /** 结案时写下的一句结论；null 表示没写或还在想 */
+  conclusion: string | null;
 }
 
 /** 习惯 */

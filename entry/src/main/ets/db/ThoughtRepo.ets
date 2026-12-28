@@ -8,7 +8,8 @@
 import { relationalStore } from '@kit.ArkData';
 import { db, newId } from './JianYiDb';
 import { ThoughtRow, ThoughtStatus } from './Models';
-import { str, num, numOrNull } from './RowUtil';
+import { str, num, numOrNull, strOrNull } from './RowUtil';
+import { markForReview, dropReview, REVIEW_SOURCE_THOUGHT } from './ReviewRepo';
 
 const TABLE: string = 'thought';
 
@@ -44,6 +45,7 @@ export async function listThoughts(status: ThoughtStatus): Promise<ThoughtRow[]>
       status: str(rs, 'status') as ThoughtStatus,
       thinkCount: num(rs, 'think_count'),
       lastThoughtAt: numOrNull(rs, 'last_thought_at'),
+      conclusion: strOrNull(rs, 'conclusion'),
       createdAt: num(rs, 'created_at'),
       updatedAt: num(rs, 'updated_at'),
       deletedAt: null
@@ -70,6 +72,7 @@ export async function searchThoughts(keyword: string): Promise<ThoughtRow[]> {
       status: str(rs, 'status') as ThoughtStatus,
       thinkCount: num(rs, 'think_count'),
       lastThoughtAt: numOrNull(rs, 'last_thought_at'),
+      conclusion: strOrNull(rs, 'conclusion'),
       createdAt: num(rs, 'created_at'),
       updatedAt: num(rs, 'updated_at'),
       deletedAt: null
@@ -77,6 +80,30 @@ export async function searchThoughts(keyword: string): Promise<ThoughtRow[]> {
   }
   rs.close();
   return list;
+}
+
+/** 结案表单回填用：按 id 取一条（含已归档，供查看/放回） */
+export async function getThought(id: string): Promise<ThoughtRow | null> {
+  const rs: relationalStore.ResultSet = await db().querySql(
+    `SELECT * FROM thought WHERE id = ? AND deleted_at IS NULL`,
+    [id]
+  );
+  let row: ThoughtRow | null = null;
+  if (rs.goToNextRow()) {
+    row = {
+      id: str(rs, 'id'),
+      content: str(rs, 'content'),
+      status: str(rs, 'status') as ThoughtStatus,
+      thinkCount: num(rs, 'think_count'),
+      lastThoughtAt: numOrNull(rs, 'last_thought_at'),
+      conclusion: strOrNull(rs, 'conclusion'),
+      createdAt: num(rs, 'created_at'),
+      updatedAt: num(rs, 'updated_at'),
+      deletedAt: null
+    };
+  }
+  rs.close();
+  return row;
 }
 
 /**
@@ -100,15 +127,37 @@ export async function updateThoughtContent(id: string, content: string): Promise
   await db().update(row, predicates);
 }
 
-export async function archiveThought(id: string): Promise<void> {
+/**
+ * 结案：归档时可选写一句结论。结论留空就存 NULL，只归档不写也行。
+ * 归档后的待思仍在库里，只是从「在想的」移到「想明白的」。
+ */
+export async function archiveThought(id: string, conclusion: string): Promise<void> {
   const now: number = Date.now();
+  const cleaned: string = conclusion.trim();
   const row: relationalStore.ValuesBucket = {
     'status': ThoughtStatus.Archived,
+    'conclusion': cleaned.length > 0 ? cleaned : null,
     'updated_at': now
   };
   const predicates = new relationalStore.RdbPredicates(TABLE);
   predicates.equalTo('id', id);
   await db().update(row, predicates);
+  // 想明白的待思进回看队列（3 天后第一次回看）
+  await markForReview(REVIEW_SOURCE_THOUGHT, id);
+}
+
+/** 放回待思：重新开始想，旧结论清掉，避免和新的想法混在一起 */
+export async function reopenThought(id: string): Promise<void> {
+  const now: number = Date.now();
+  const row: relationalStore.ValuesBucket = {
+    'status': ThoughtStatus.Open,
+    'conclusion': null,
+    'updated_at': now
+  };
+  const predicates = new relationalStore.RdbPredicates(TABLE);
+  predicates.equalTo('id', id);
+  await db().update(row, predicates);
+  await dropReview(REVIEW_SOURCE_THOUGHT, id);
 }
 
 export async function removeThought(id: string): Promise<void> {
@@ -117,4 +166,5 @@ export async function removeThought(id: string): Promise<void> {
   const predicates = new relationalStore.RdbPredicates(TABLE);
   predicates.equalTo('id', id);
   await db().update(row, predicates);
+  await dropReview(REVIEW_SOURCE_THOUGHT, id);
 }

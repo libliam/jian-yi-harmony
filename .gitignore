@@ -17,3 +17,9 @@
 功能场景截图.zip
 /上架素材/应用截图-真机
 /上架素材/应用截图-横版备选
+
+# 本机真机验证临时文件与个人数据备份，不进仓库
+/.workbuddy/ui.sh
+/.workbuddy/layout.py
+/.workbuddy/tree.py
+/.workbuddy/backup-*.json

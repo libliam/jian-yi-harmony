@@ -1,10 +1,12 @@
 /**
  * 简忆 · 数据导出
  *
- * 三块能力：
+ * 四块能力：
  * 1. 月度成长小结导出：把 GrowthSummary 排成一份纯文本，存成 .txt
  * 2. 全量数据备份导出：按 BackupSchema 把全部 11 张表导成结构化 JSON，可被 DataImport 还原
  * 3. 分析用导出：每张表一个 .csv（中文列头、时间转可读格式）+ 一份可读 Markdown 总览
+ * 4. Markdown 阅读库导出：语录按分类、摘录按书分文件（带 YAML front matter），可直接放进
+ *    Obsidian / 思源等知识库
  *
  * 都用系统 DocumentViewPicker.save() 让用户选保存位置（不依赖 ShareKit，标准 SDK 可用）。
  * 流程：内容写应用沙箱临时文件 → picker.save 拿目标 URI → copyFile 过去。
@@ -87,7 +89,8 @@ const CSV_SPECS: CsvSpec[] = [
     table: 'thought',
     cols: [
       { key: 'id', label: '编号' }, { key: 'content', label: '内容' }, { key: 'status', label: '状态' },
-      { key: 'think_count', label: '想过的次数' }, { key: 'last_thought_at', label: '上次思考时间' },
+      { key: 'conclusion', label: '结案结论' }, { key: 'think_count', label: '想过的次数' },
+      { key: 'last_thought_at', label: '上次思考时间' },
       { key: 'created_at', label: '创建时间' }, { key: 'updated_at', label: '更新时间' },
       { key: 'deleted_at', label: '删除时间' }
     ]
@@ -163,6 +166,15 @@ const CSV_SPECS: CsvSpec[] = [
       { key: 'start_date', label: '开始日期' }, { key: 'end_date', label: '结束日期' },
       { key: 'created_at', label: '创建时间' }, { key: 'updated_at', label: '更新时间' },
       { key: 'deleted_at', label: '删除时间' }
+    ]
+  },
+  {
+    table: 'review',
+    cols: [
+      { key: 'id', label: '编号' }, { key: 'source_type', label: '来源类型' }, { key: 'source_id', label: '来源编号' },
+      { key: 'level', label: '回看阶段' }, { key: 'due_at', label: '下次回看时间' },
+      { key: 'last_seen_at', label: '上次回看时间' }, { key: 'created_at', label: '创建时间' },
+      { key: 'updated_at', label: '更新时间' }, { key: 'deleted_at', label: '删除时间' }
     ]
   }
 ];
@@ -270,6 +282,232 @@ export async function exportAnalysisData(context: common.UIAbilityContext): Prom
   } catch (err) {
     return { ok: false, message: '读取数据时出错，导出取消。' };
   }
+}
+
+interface MDGroup {
+  title: string;
+  rows: RowMap[];
+}
+
+/**
+ * 导出 Markdown 阅读库：语录按主分类（第一个标签，无标签归「未分类」）、
+ * 摘录按书分文件；文件名清洗掉 Windows 非法字符，重名自动加序号。
+ */
+export async function exportReadingMarkdown(context: common.UIAbilityContext): Promise<ExportResult> {
+  try {
+    const entries: RowMap[] = [];
+    const entryRows: RowMap[] = await queryAll('entry');
+    for (const r of entryRows) {
+      if (isAlive(r) && s(r, 'type') === 'quote') {
+        entries.push(r);
+      }
+    }
+    const excerpts: RowMap[] = [];
+    const excerptRows: RowMap[] = await queryAll('excerpt');
+    for (const r of excerptRows) {
+      if (isAlive(r)) {
+        excerpts.push(r);
+      }
+    }
+    if (entries.length === 0 && excerpts.length === 0) {
+      return { ok: false, message: '还没有语录或摘录，暂时没有可导出的内容。' };
+    }
+    const files: OutFile[] = buildReadingVault(entries, excerpts);
+    return saveFiles(context, files);
+  } catch (err) {
+    return { ok: false, message: '读取数据时出错，导出取消。' };
+  }
+}
+
+function buildReadingVault(entries: RowMap[], excerpts: RowMap[]): OutFile[] {
+  const files: OutFile[] = [];
+  const used: string[] = [];
+  const stamp: string = localStamp();
+  const now: string = formatDateTime(Date.now());
+
+  // 语录按主分类分组，组内按写下的时间从早到晚
+  entries.sort((a: RowMap, b: RowMap): number => n(a, 'created_at') - n(b, 'created_at'));
+  const groups: MDGroup[] = [];
+  for (const r of entries) {
+    const tags: string[] = tagList(s(r, 'tags'));
+    const cat: string = tags.length > 0 ? tags[0] : '未分类';
+    let found: MDGroup | null = null;
+    for (const g of groups) {
+      if (g.title === cat) {
+        found = g;
+        break;
+      }
+    }
+    if (found === null) {
+      found = { title: cat, rows: [] };
+      groups.push(found);
+    }
+    found.rows.push(r);
+  }
+  for (const g of groups) {
+    const base: string = uniqueFileName(`简忆-语录-${fileSafe(g.title)}`, used);
+    const yamlTags: string[] = ['简忆', '语录', yamlTag(g.title)];
+    const lines: string[] = [];
+    lines.push('---');
+    lines.push(`title: ${base}`);
+    lines.push(`tags: [${yamlTags.join(', ')}]`);
+    lines.push(`created: ${stamp}`);
+    lines.push('---');
+    lines.push('');
+    lines.push(`# 简忆 · 语录 · ${g.title}`);
+    lines.push('');
+    lines.push(`> 共 ${g.rows.length} 条，导出于 ${now}。`);
+    lines.push('');
+    for (const r of g.rows) {
+      lines.push('---');
+      lines.push('');
+      lines.push(quoteBlock(s(r, 'content')));
+      lines.push('');
+      const meta: string[] = [];
+      const source: string = s(r, 'source');
+      if (source.length > 0) {
+        meta.push(`出处：${source}`);
+      }
+      const tags: string[] = tagList(s(r, 'tags'));
+      if (tags.length > 0) {
+        meta.push(`标签：${tags.join(' · ')}`);
+      }
+      if (n(r, 'favorite') === 1) {
+        meta.push('收藏');
+      }
+      const day: string = dayOf(r, 'created_at');
+      if (day.length > 0) {
+        meta.push(day);
+      }
+      if (meta.length > 0) {
+        lines.push(meta.join(' · '));
+      }
+      lines.push('');
+    }
+    files.push({ name: `${base}.md`, suffix: '.md', content: lines.join('\n') });
+  }
+
+  // 摘录按书分组，组内按章节 / 段落顺序（与书里阅读顺序一致）
+  const exRows: RowMap[] = excerpts.slice();
+  exRows.sort((a: RowMap, b: RowMap): number => {
+    const c1: number = n(a, 'chapter') - n(b, 'chapter');
+    if (c1 !== 0) {
+      return c1;
+    }
+    const c2: number = n(a, 'para_index') - n(b, 'para_index');
+    if (c2 !== 0) {
+      return c2;
+    }
+    return n(a, 'created_at') - n(b, 'created_at');
+  });
+  const bookGroups: MDGroup[] = [];
+  for (const r of exRows) {
+    const book: string = s(r, 'book_title').length > 0 ? s(r, 'book_title') : '未知书目';
+    let found: MDGroup | null = null;
+    for (const g of bookGroups) {
+      if (g.title === book) {
+        found = g;
+        break;
+      }
+    }
+    if (found === null) {
+      found = { title: book, rows: [] };
+      bookGroups.push(found);
+    }
+    found.rows.push(r);
+  }
+  bookGroups.sort((a: MDGroup, b: MDGroup): number => a.title < b.title ? -1 : (a.title > b.title ? 1 : 0));
+  for (const g of bookGroups) {
+    const safeBook: string = fileSafe(g.title);
+    const base: string = uniqueFileName(`简忆-摘录-${safeBook}`, used);
+    const yamlTags: string[] = ['简忆', '摘录', yamlTag(g.title)];
+    const lines: string[] = [];
+    lines.push('---');
+    lines.push(`title: ${base}`);
+    lines.push(`tags: [${yamlTags.join(', ')}]`);
+    lines.push(`created: ${stamp}`);
+    lines.push('---');
+    lines.push('');
+    lines.push(`# 简忆 · 摘录 · 《${g.title}》`);
+    lines.push('');
+    lines.push(`> 共 ${g.rows.length} 条摘录，导出于 ${now}。`);
+    lines.push('');
+    for (const r of g.rows) {
+      lines.push('---');
+      lines.push('');
+      lines.push(quoteBlock(s(r, 'quote_text')));
+      lines.push('');
+      const note: string = s(r, 'note');
+      if (note.length > 0) {
+        lines.push(`感悟：${note}`);
+        lines.push('');
+      }
+      const meta: string[] = [];
+      const chapter: number = n(r, 'chapter') + 1;
+      if (chapter > 0) {
+        meta.push(`第 ${chapter} 章`);
+      }
+      const day: string = dayOf(r, 'created_at');
+      if (day.length > 0) {
+        meta.push(day);
+      }
+      if (meta.length > 0) {
+        lines.push(meta.join(' · '));
+      }
+      lines.push('');
+    }
+    files.push({ name: `${base}.md`, suffix: '.md', content: lines.join('\n') });
+  }
+  return files;
+}
+
+/** 标签串 ",哲思,自然," → ['哲思', '自然'] */
+function tagList(raw: string): string[] {
+  const out: string[] = [];
+  const parts: string[] = raw.split(',');
+  for (const p of parts) {
+    const t: string = p.trim();
+    if (t.length > 0 && out.indexOf(t) < 0) {
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+/** 正文转 Markdown 引用块，多行各自加 "> " 前缀 */
+function quoteBlock(text: string): string {
+  const out: string[] = [];
+  const lines: string[] = text.split('\n');
+  for (const line of lines) {
+    out.push(line.length > 0 ? `> ${line}` : '>');
+  }
+  return out.join('\n');
+}
+
+/** 去掉 Windows / 常见文件系统非法字符，压成单行，限制长度 */
+function fileSafe(raw: string): string {
+  const cleaned: string = raw.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim();
+  if (cleaned.length === 0) {
+    return '未命名';
+  }
+  return cleaned.length > 40 ? cleaned.substring(0, 40) : cleaned;
+}
+
+/** YAML 行内数组里的单值：去掉会破坏语法的字符 */
+function yamlTag(raw: string): string {
+  return raw.replace(/[\[\],{}:]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** 同批导出内重名自动加 -2 / -3；返回不带扩展名的文件名 */
+function uniqueFileName(base: string, used: string[]): string {
+  let name: string = base;
+  let i: number = 2;
+  while (used.indexOf(name) >= 0) {
+    name = `${base}-${i}`;
+    i++;
+  }
+  used.push(name);
+  return name;
 }
 
 /** 读一张表的所有列（导出场景只读，不改业务数据） */
@@ -485,8 +723,10 @@ function appendThoughts(lines: string[], rows: RowMap[]): void {
   for (const r of rows) {
     const status: string = s(r, 'status') === 'archived' ? '已归档' : '待想';
     const count: number = n(r, 'think_count');
-    const tail: string = count > 0 ? `（想过 ${count} 次）` : '';
-    lines.push(`- ${dayOf(r, 'created_at')} · [${status}] ${s(r, 'content')}${tail}`);
+    const idea: string = count > 0 ? `（想过 ${count} 次）` : '';
+    const conclusion: string = s(r, 'conclusion');
+    const done: string = conclusion.length > 0 ? ` → 想明白了：${conclusion}` : '';
+    lines.push(`- ${dayOf(r, 'created_at')} · [${status}] ${s(r, 'content')}${idea}${done}`);
   }
   lines.push('');
 }

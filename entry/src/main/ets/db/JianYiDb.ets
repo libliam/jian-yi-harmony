@@ -19,7 +19,7 @@ const META_PREF: string = 'jianyi_meta';
 const ENC_FLAG_KEY: string = 'db_encrypted_v1';
 
 /** 每次改表结构，版本号 +1，并在 migrate() 里追加一段；禁止直接改建表语句 */
-export const DB_VERSION: number = 5;
+export const DB_VERSION: number = 7;
 
 /**
  * 建表语句
@@ -222,6 +222,36 @@ const DDL_V5: string[] = [
   'ALTER TABLE plan_rule ADD COLUMN end_date TEXT'
 ];
 
+/**
+ * v6：待思「结案」时可选写一句结论（想明白了什么），存 thought.conclusion。
+ * 可空：只归档不写结论的老用法照样成立；旧数据升级后该列为 NULL。
+ */
+const DDL_V6: string[] = [
+  'ALTER TABLE thought ADD COLUMN conclusion TEXT'
+];
+
+/**
+ * v7：轻量间隔回看去重表。
+ * 只记「收藏的语录 / 已结案的待思」的复习进度（level 0→1→2，3 表示三档走完），
+ * 内容本身不复制，查询时 JOIN 源表；源条目删除、取消收藏或放回待思后查询自动过滤。
+ * due_at 是下一次该回看的时间戳（毫秒）：错过不惩罚，到点没看就一直留在待回看里。
+ */
+const DDL_V7: string[] = [
+  `CREATE TABLE IF NOT EXISTS review (
+    id            TEXT PRIMARY KEY,
+    source_type   TEXT NOT NULL CHECK (source_type IN ('entry','thought')),
+    source_id     TEXT NOT NULL,
+    level         INTEGER NOT NULL DEFAULT 0,
+    due_at        INTEGER NOT NULL,
+    last_seen_at  INTEGER,
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL,
+    deleted_at    INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_review_due ON review(due_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_review_source ON review(source_type, source_id)`
+];
+
 /** 全局单例：整个应用只开一个 RdbStore，重复打开会锁库 */
 let store: relationalStore.RdbStore | null = null;
 /**
@@ -387,6 +417,34 @@ async function migrate(s: relationalStore.RdbStore): Promise<void> {
       s.rollBack();
       const e = err as BusinessError;
       throw new Error(`数据库迁移到 v5 失败：${e.message}`);
+    }
+  }
+
+  if (current < 6) {
+    s.beginTransaction();
+    try {
+      for (const sql of DDL_V6) {
+        await s.executeSql(sql);
+      }
+      s.commit();
+    } catch (err) {
+      s.rollBack();
+      const e = err as BusinessError;
+      throw new Error(`数据库迁移到 v6 失败：${e.message}`);
+    }
+  }
+
+  if (current < 7) {
+    s.beginTransaction();
+    try {
+      for (const sql of DDL_V7) {
+        await s.executeSql(sql);
+      }
+      s.commit();
+    } catch (err) {
+      s.rollBack();
+      const e = err as BusinessError;
+      throw new Error(`数据库迁移到 v7 失败：${e.message}`);
     }
   }
 

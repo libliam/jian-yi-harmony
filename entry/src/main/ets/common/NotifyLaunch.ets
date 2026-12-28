@@ -21,8 +21,8 @@ export const NOTIFY_KEY: string = 'uiNotifySheet';
 const BUNDLE_NAME: string = 'com.libliam.jianyi';
 const ABILITY_NAME: string = 'EntryAbility';
 
-/** 白名单：只认本应用四类提醒，防止 Want 参数被伪造出未知 sheet */
-const SHEETS: string[] = ['task', 'habit', 'event', 'growth'];
+/** 白名单：只认本应用四类提醒与图标快捷方式，防止 Want 参数被伪造出未知 sheet */
+const SHEETS: string[] = ['task', 'habit', 'event', 'growth', 'quote', 'think'];
 
 /** 提醒请求里带上的点击跳转参数。sheet 为录入弹层类型，见 Bus.openSheet */
 export function sheetWantAgent(sheet: string): reminderAgentManager.WantAgent {
@@ -64,9 +64,12 @@ export function takeNotifySheet(): string {
   return got === undefined ? '' : got;
 }
 
-/** sheet → 主页 tab：待办 2、计划 4、习惯 / 微光 0（今日） */
+/** sheet → 主页 tab：语录 1、待办 2、计划 4、习惯 / 微光 / 默认 0（今日） */
 export function tabForNotifySheet(sheet: string): number {
-  if (sheet === 'task') {
+  if (sheet === 'quote') {
+    return 1;
+  }
+  if (sheet === 'task' || sheet === 'think') {
     return 2;
   }
   if (sheet === 'event') {

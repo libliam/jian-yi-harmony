@@ -16,7 +16,7 @@ import { initDb } from '../db/JianYiDb';
 import { clearDemoDataIfNeeded, seedDemoDataIfEmpty, seedGrowthIfEmpty } from '../db/Seed';
 import {
   ensureUiState, attachUiContext, bumpRevision,
-  switchTab, openSheet, closeSheet
+  switchTab, openSheet, closeSheet, returnToHome
 } from '../common/Bus';
 import { takeNotifySheet, tabForNotifySheet } from '../common/NotifyLaunch';
 import { isLockEnabled, isLocked, lock, repairLegacyLock, repairStuckLock } from '../common/AppLock';
@@ -118,6 +118,8 @@ struct Index {
     if (sheet.length === 0) {
       return;
     }
+    // 弹层只画在 Index 上：从快捷方式 / 通知拉起时若停在设置等二级页，先退回主页再开，别让弹层被压住
+    returnToHome();
     switchTab(tabForNotifySheet(sheet));
     openSheet(sheet);
   }

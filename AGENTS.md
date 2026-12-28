@@ -35,7 +35,7 @@
 | 五个主视图 | `view/TodayView / QuoteView / TodoView / ReaderView / PlanView` |
 | 全局弹层 | `view/QuickSheet`（录入），在 Index / SubPage / GrowthPage 各渲染一份，靠 `uiSheet` 控制 |
 | 状态总线 | `common/Bus.ets`，AppStorage：`dbRevision` 与 `uiTab/uiTodoPane/uiSheet/uiSub/uiQuoteId/uiPlanDate`；`bumpRevision()` 是全局刷新总线，各视图 `@Watch('onRev')` 重拉；导航动作走 `UIContext.getRouter()` |
-| 数据层 | `entry/src/main/ets/db/`，SQLite `databases/jianyi.db`，**DB v5：11 张表 + 11 个仓库**（含 `plan_rule` / `PlanRuleRepo`，见 3.29；v5 给 `plan_rule` 加 `start_date/end_date` 生效区间）；`Seed.ets` 的 `SEED_ENABLED = false`，示例数据已由 `clearDemoDataIfNeeded()` 一次性清理 |
+| 数据层 | `entry/src/main/ets/db/`，SQLite `databases/jianyi.db`，**DB v7：12 张表 + 12 个仓库**（含 `plan_rule` / `PlanRuleRepo` 与 `review` / `ReviewRepo`，见 3.29 / 3.36；v6 给 `thought` 加 `conclusion`，v7 建回看排期 `review` 表）；`Seed.ets` 的 `SEED_ENABLED = false`，示例数据已由 `clearDemoDataIfNeeded()` 一次性清理 |
 | 微光模块 | `db/GrowthRepo.ets` + `common/GrowthTag.ets`（本地推断）+ `common/GrowthAnalysis.ets`（现算统计）+ `view/GrowthCard.ets`（一步录入）+ `view/GrowthView.ets`（回顾），设计取舍见 3.6 |
 | 通知提醒 | `common/Reminder.ets`（每晚回顾）+ `common/BizReminder.ets`（待办汇总 / 习惯 / 日程）+ `module.json5` 的 `PUBLISH_AGENT_REMINDER` 权限；reminderId 映射存 Preferences `jianyi_meta` |
 | 应用图标 | `design/generate_icon.py` 生成；AppScope 与 entry **两套**分层资源 + `startIcon.png`，见 3.5 |
@@ -166,7 +166,7 @@
 - **卡片 = FormExtensionAbility 三件套**：① `entryformability/EntryFormAbility.ets`（数据提供方，继承 `FormExtensionAbility`）；② `widget/pages/WidgetCard.ets`（卡片 UI）；③ `resources/base/profile/form_config.json`（描述卡片）。module.json5 里 `extensionAbilities` 加一项 `type: "form"`，`metadata.name = "ohos.extension.form"` / `resource = "$profile:form_config"`。
 - **卡片 UI 是独立编译单元**，不能 import 任何业务模块（Theme.ets / Repo 都不行）。颜色只能 `$r('app.color.*')` 引用 color.json（与 Theme.ets 三处对应）；数据只能 `@LocalStorageProp('字段')` 读，由 `formBindingData.createFormBindingData({...})` 的 key 注入。
 - **`onAddForm` 必须同步返回**：先返回占位数据，再异步 `initDb(context)` + 查库 + `formProvider.updateForm(formId, ...)` 刷新。formId 从 `want.parameters[formInfo.FormParam.IDENTITY_KEY]` 取。卡片进程与主进程是两套模块实例，要自己 initDb；查库失败保留占位等下次定时刷新，别让 Promise reject。
-- **点击卡片/快捷方式都复用通知直达链路**：`FormLink({ action: 'router', abilityName: 'EntryAbility', params: { sheet: 'task' } })` 的 params 会透传到目标 `Want.parameters`；快捷方式 `shortcuts_config.json` 的 `wants[].parameters` 同理。两者带的 `sheet` 都被 `NotifyLaunch.sheetFromWant()` 解析 → `EntryAbility.onCreate/onNewWant` 暂存 → `Index` 消费打开录入弹层。四类 sheet 值：`task`/`habit`/`event`/`growth`。
+- **点击卡片/快捷方式都复用通知直达链路**：`FormLink({ action: 'router', abilityName: 'EntryAbility', params: { sheet: 'task' } })` 的 params 会透传到目标 `Want.parameters`；快捷方式 `shortcuts_config.json` 的 `wants[].parameters` 同理。两者带的 `sheet` 都被 `NotifyLaunch.sheetFromWant()` 解析 → `EntryAbility.onCreate/onNewWant` 暂存 → `Index` 消费打开录入弹层。白名单 sheet 值：`task`/`habit`/`event`/`growth`（提醒用）+ `quote`/`think`（图标快捷方式用，2026-12-25 补）。快捷方式现为 4 个：记一笔 / 加待办 / 记一句 / 存个想法。
 - **快捷方式配置**：`resources/base/profile/shortcuts_config.json`（顶层 `shortcuts[]`，每项 `shortcutId`/`label`/`icon`/`wants[]`；`icon` 必须 `$media:` 引用，`parameters` 值必须是字符串）。挂在 EntryAbility 下：`metadata.name = "ohos.ability.shortcuts"` / `resource = "$profile:shortcuts_config"`。
 - **卡片兼容性坑**：`Circle().fill()` 是 SDK 26+，工程兼容 SDK 24 会告警且旧机可能不显示；用通用属性 `Row().borderRadius().backgroundColor()` 画小圆点。`@Entry` 裸写（无 storage 参数）的告警是 ArkTS 卡片模板固有写法，框架自动注入 LocalStorage，可忽略。
 - `hvigorw assembleHap` 已通过；**真机待验**：桌面能否添加「简忆·今日」卡片、数据是否刷新（今日待办三条 + 剩余件数）、点卡片直达待办录入、长按图标快捷方式「记一笔/加待办」是否弹出并直达。
@@ -632,3 +632,23 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
     **装机前必答一句：这次如果还是不对，我能知道为什么吗？** 答不上来就先加探针、别装（3.25 第 3 条）。探针 Toast ≥ 2500ms；滑动注入用 `uitest uiInput swipe`，不要用 `uinput -T -g` 代替划动（3.25 第 1、2 条）。
 12. **一轮装机跑一张用例表**，不要「改一个测一个」。用例表在动手前写好，验的时候照着点；验完统一截图汇报，别边测边改。超过两轮没有新结论，停下来问用户当前的实际现象（3.25 第 4 条）。
 13. **发版前核验三件事**（2026-12-24 沉淀，详见 3.33）：① 上传 `unsigned.app` 走云重签、AGC 选重签后的 `re-signed.app`，先验 `pack.info` + 包内新功能字符串防误传旧包；② 商店截图去顶部状态栏、保持 1080×1920，hdc 不通时直接让用户手机截屏发图，别耗在驱动上；③ 更新说明逐条对照真实功能，AGC 升级页只改包 / 截图 / 新版本特性三处，其余沿用。
+
+---
+
+## 3.34 学习向第一批：旧句重遇 / 待思结案 / 快捷方式 / Markdown 阅读库（2026-12-25）
+
+按 `docs/后续迭代规划.md` 第一批开工（P0-1～P0-4），一轮改完，`hvigorw assembleHap` **BUILD SUCCESSFUL**，无新增告警；**未真机验证**（当时 `hdc list targets` 为空，设备未连接）。
+
+- **P0-1 旧句重遇**：新组件 `view/ResurfaceCard.ets` 挂在 `TodayView`（`GrowthCard` 之后）。选池 = `EntryRepo.listResurfaceQuotes()`（收藏语录优先，没有收藏回退全部 `quote`）+ `ExcerptRepo.listExcerpts()`；按 `created_at` 升序合并后用「自纪元整天数 % 池大小」轮换：同一天刷新不变、跨天换一条，不建表、不记展示历史。点语录 `openQuote(id)` 进详情；点摘录走 `Bus.openQuoteExcerpts()`（写一次性标记 `uiQuoteExcerpt` 再切 tab 1，`QuoteView.aboutToAppear` 消费后清掉，普通切到语录页仍默认看语录，`excerptMode` 保持页面内 `@State` 不持久化）。
+- **P0-2 待思结案**：`DB_VERSION` 5 → 6，`DDL_V6` 只有 `ALTER TABLE thought ADD COLUMN conclusion TEXT`；`Models.ThoughtRow`、`ThoughtRepo`（`getThought` / `archiveThought(id, conclusion)` / `reopenThought`）、`BackupSchema`、CSV 规格与 Markdown 总览都同步带上 `conclusion`（恢复按列白名单走，旧备份缺列自动 NULL）。UI：`TodoView` 待思分段长按弹气泡（在想的：想明白了 / 删除；已结案的：放回待思 / 删除），「想明白了」`openEdit('think_done', id)` 打开 `QuickSheet` 的结案表单（回显原想法 + 可选结论输入，结论可空）；保存后 `archiveThought` + `setThinkView('archived')` + `setTodoPane('think')`，用户立刻能看见结案结果。待思分段有已结案记录时顶部出现「在想的 N / 想明白的 M」切换条（`uiThinkView` 走 Bus / `@StorageLink`）；已结案全部删光自动回「在想的」。**`QuickSheet` 新 sheetType `think_done` 只在 editId 非空时存在，结论可空，其他表单仍要求非空。**
+- **P0-3 快捷方式**：`shortcuts_config.json` 补 `shortcut_new_quote`（`sheet: "quote"`）与 `shortcut_new_thought`（`sheet: "think"`），共 4 个（记一笔 / 加待办 / 记一句 / 存个想法）；`string.json` 补 `shortcut_new_quote_label` / `shortcut_new_thought_label`；`NotifyLaunch` 的 `SHEETS` 白名单扩到 6 个，`tabForNotifySheet` 补 quote → 1、think → 2；`QuickSheet.save()` 存待思后 `setTodoPane('think')`，落点看得见。系统是否完整展示 4 个快捷方式待真机确认。
+- **P0-4 Markdown 阅读库**：`DataExport.exportReadingMarkdown(context)` — 语录（仅 `type = 'quote'`）按第一个标签（无标签归「未分类」）分文件 `简忆-语录-<分类>.md`，摘录按书名分文件 `简忆-摘录-<书名>.md`；均带 YAML front matter（title / tags / created），正文引用块（多行逐行加 `> `）、出处 / 标签 / 收藏 / 日期、摘录另带「感悟」与章节。文件名经 `fileSafe()` 过滤 `\ / : * ? " < > |` 并限 40 字，重名用 `uniqueFileName()` 加 `-2`。走现有多文件 `saveFiles()`；设置页数据区新增「导出 Markdown 阅读库」入口。空库直接返回提示不出文件。
+
+---
+
+## 3.35 学习向第二批：提问卡 / 轻量间隔回看 / 待思点按确认（2026-12-28，真机已验）
+
+- **P1-5 提问卡**：`common/Frameworks.ets` 静态 3 框架（费曼四问 / GROW 四问 / 复盘四问，自己重写 + 署名 + 场景）；入口只在待思长按菜单（在想的）「用框架想一想」，打开 `QuickSheet` 的 `framework` 表单（回显原想法、chip 切框架、逐问作答、至少一问答才可保存），保存为 `entry` 的 `note` 手记（出处=框架名），存完切语录页「全部」。不做资料库、不记「用过哪个框架」。
+- **P1-1 轻量间隔回看（DB v7）**：`JianYiDb.DDL_V7` 新建 `review` 表（`source_type` entry/thought、`source_id`、`level`、`due_at`、`last_seen_at` + 公共软删除列）；`BackupSchema` / CSV 规格同步加 `review`（标签「回看排期」）。`db/ReviewRepo.ets`：`markForReview`（首次 +3 天；已在计划里不重置；level≥3 再标记则从头开始）、`advanceReview`（0→1 下次 +7 天、1→2 下次 +21 天、2→3 走完）、`listDueReviews(now, 3)`（查询前 `syncReviewMarks` 给收藏语录 / 已结案待思补排期并软删孤儿行，JOIN 源表取内容，源条目失效自动不显示）。入池：语录复用 `favorite`（`EntryRepo.toggleFavorite` / `removeEntry` 同步排期），待思用已结案（`ThoughtRepo.archiveThought` / `reopenThought` / `removeThought` 同步排期）；**摘录暂不做**。`view/ReviewCard.ets` 挂今日页 `ResurfaceCard` 后：最多 3 条，首句 + 来源，点开看全文（待思带结案结论），点「看过了」才顺延；无打卡 / 红点 / 断签。**跨天自然到期只用排期时间与备份 JSON 核对，未真机等 3 天。**
+- **待思点按确认**：`TodoView` 单击待思不再直接 `bumpThought`，改 `confirmThink` 弹 `showAlertDialog`「记一次想过？」（显示原想法与当前次数，算了 / 记一次）；确认才 +1；顶部提示「点一下记一次 · 长按可结案」。
+- **真机验证要点**：v6→v7 覆盖安装保留数据；升级前已有收藏 / 已结案被补排期（due=now）直接出现在「今天回看」；看过后逐条消失；取消再收藏的条目不进今天回看；备份 JSON `schemaVersion: 7` 核对 `level` / `due_at` 差值（3 天 / 7 天）与软删正确。

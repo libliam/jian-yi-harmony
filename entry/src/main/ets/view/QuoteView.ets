@@ -21,7 +21,7 @@ import {
 import { listExcerpts, countExcerpts, removeExcerpt, updateExcerptNote } from '../db/ExcerptRepo';
 import {
   bumpRevision, openSheet, openQuote, openExcerptSource, switchTab,
-  QUOTE_CHIP_KEY, setQuoteChip
+  QUOTE_CHIP_KEY, QUOTE_EXCERPT_KEY, setQuoteChip
 } from '../common/Bus';
 import { C, S, SERIF } from '../common/Theme';
 import { formatDotDate } from '../common/DateUtil';
@@ -41,7 +41,7 @@ export struct QuoteView {
   @State excerptCount: number = 0;
   /** 记住上次看的分类，点 chip 切；2026-12-11 去掉横滑，分类多时标签看不全 */
   @StorageLink(QUOTE_CHIP_KEY) chip: string = '全部';
-  /** 摘录是独立入口，不占分类位；打开时列表显示摘录 */
+  /** 摘录是独立入口，不占分类位；打开时列表显示摘录。今日页点旧摘录时由一次性标记切过来 */
   @State excerptMode: boolean = false;
   /** chip 条滚到当前选中项；列表切分类后回顶 */
   private chipScroller: Scroller = new Scroller();
@@ -52,6 +52,12 @@ export struct QuoteView {
   @State noteDraft: string = '';
 
   async aboutToAppear(): Promise<void> {
+    // 从今日页点旧摘录进来：一次性切到摘录入口；标记取完就清，下一次普通切到语录页仍默认看语录
+    const jump: boolean | undefined = AppStorage.get<boolean>(QUOTE_EXCERPT_KEY);
+    if (jump === true) {
+      this.excerptMode = true;
+      AppStorage.setOrCreate<boolean>(QUOTE_EXCERPT_KEY, false);
+    }
     await this.load();
     // 记住的分类可能不在首屏，chip 条初始就滚到它
     this.followChip();

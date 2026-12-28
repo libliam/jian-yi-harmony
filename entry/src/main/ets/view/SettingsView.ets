@@ -11,7 +11,7 @@ import { closeSettings } from '../common/Bus';
 import {
   isLockEnabled, setLockEnabled, hasPin, setPin, hasBiometric
 } from '../common/AppLock';
-import { exportAllData, exportAnalysisData, ExportResult } from '../common/DataExport';
+import { exportAllData, exportAnalysisData, exportReadingMarkdown, ExportResult } from '../common/DataExport';
 import { readBackupStatus, BackupStatus } from '../common/BackupReminder';
 import {
   pickBackupText, parseBackup, summarizeBackup, restoreBackup,
@@ -220,6 +220,17 @@ export struct SettingsView {
     try {
       const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
       const result: ExportResult = await exportAnalysisData(ctx);
+      this.say(result.message, !result.ok);
+    } catch (err) {
+      this.say('导出失败，请重试。', true);
+    }
+  }
+
+  /** Markdown 阅读库：语录按分类、摘录按书分文件，可直接放进 Obsidian 等笔记库 */
+  private async exportReadingVault(): Promise<void> {
+    try {
+      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      const result: ExportResult = await exportReadingMarkdown(ctx);
       this.say(result.message, !result.ok);
     } catch (err) {
       this.say('导出失败，请重试。', true);
@@ -613,6 +624,33 @@ export struct SettingsView {
         .border({ width: 1, color: C.ruleSoft })
         .alignItems(VerticalAlign.Center)
         .onClick(() => this.exportAnalysis())
+
+        Row() {
+          Column() {
+            Text('导出 Markdown 阅读库')
+              .fontSize(12)
+              .fontColor(C.ink2)
+            Text('语录按分类、摘录按书，生成可直接放进笔记库的 Markdown 文件')
+              .fontSize(10.5)
+              .fontColor(C.ink3)
+              .margin({ top: 5 })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Text('›')
+            .fontSize(18)
+            .fontColor(C.ink3)
+        }
+        .width('100%')
+        .padding(14)
+        .margin({ top: 8 })
+        .borderRadius(14)
+        .backgroundColor(C.paper2)
+        .border({ width: 1, color: C.ruleSoft })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.exportReadingVault().catch(() => this.say('导出失败，请重试。', true));
+        })
 
         Row() {
           Column() {

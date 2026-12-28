@@ -9,14 +9,14 @@ import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { addEntry } from '../db/EntryRepo';
 import { addTodo, getTodo, updateTodo } from '../db/TodoRepo';
-import { addThought } from '../db/ThoughtRepo';
+import { addThought, getThought, archiveThought } from '../db/ThoughtRepo';
 import { addMood } from '../db/MoodRepo';
 import { addHabit, getHabit, updateHabit } from '../db/HabitRepo';
 import { addEvent, getEvent, updateEvent } from '../db/EventRepo';
 import { addGrowth } from '../db/GrowthRepo';
 import { addPlanRule, getPlanRule, updatePlanRule, parseRemindTimes } from '../db/PlanRuleRepo';
 import {
-  EntryType, TodoRow, HabitRow, EventRow, PlanRuleRow, PlanRuleType,
+  EntryType, TodoRow, HabitRow, EventRow, PlanRuleRow, PlanRuleType, ThoughtRow,
   TodoBucket, Priority, HabitPeriod
 } from '../db/Models';
 import {
@@ -27,7 +27,10 @@ import {
   GROWTH_CATEGORIES, GROWTH_UNCATEGORIZED, guessCategory, parseAmount,
   categoryForDb, GrowthAmount
 } from '../common/GrowthTag';
-import { bumpRevision, closeSheet, openSheet, setTodoPane, TAB_KEY } from '../common/Bus';
+import {
+  bumpRevision, closeSheet, openSheet, setTodoPane, setThinkView, switchTab, setQuoteChip, TAB_KEY
+} from '../common/Bus';
+import { FRAMEWORKS, FrameworkDef, frameworkOf, buildFrameworkNote } from '../common/Frameworks';
 import { C, S, SERIF, MOOD_LABELS } from '../common/Theme';
 import { today, atToday, atDay } from '../common/DateUtil';
 
@@ -95,6 +98,11 @@ export struct QuickSheet {
   @State mood: string = '平静';
   @State period: string = '每天';
   @State tip: string = '';
+  /** 待思结案时回显原来的那条想法，结论输入框只填「想明白了什么」 */
+  @State originText: string = '';
+  /** 提问卡：当前选的框架 + 每问的回答（与问题一一对应；换框架时清空） */
+  @State fwId: string = FRAMEWORKS[0].id;
+  @State answers: string[] = ['', '', '', ''];
   @State growthTag: string = GROWTH_UNCATEGORIZED;
   @State growthTagTouched: boolean = false;
   @State amountHint: string = '';
@@ -250,6 +258,16 @@ export struct QuickSheet {
           }
         }
       }
+    } else if (this.sheetType === 'think_done') {
+      const row: ThoughtRow | null = await getThought(this.editId);
+      if (row !== null) {
+        this.originText = row.content;
+      }
+    } else if (this.sheetType === 'framework') {
+      const row: ThoughtRow | null = await getThought(this.editId);
+      if (row !== null) {
+        this.originText = row.content;
+      }
     }
     this.editLoaded = true;
   }
@@ -265,6 +283,9 @@ export struct QuickSheet {
     this.mood = '平静';
     this.period = '每天';
     this.tip = '';
+    this.originText = '';
+    this.fwId = FRAMEWORKS[0].id;
+    this.answers = ['', '', '', ''];
     this.taskDueHour = 18;
     this.taskDueMinute = 0;
     this.clockHour = 9;
@@ -355,8 +376,14 @@ export struct QuickSheet {
   }
 
   private async save(): Promise<void> {
+    // 提问卡没有「内容」框：逐问答完存成一条手记，不走下面按 content 的通用校验
+    if (this.sheetType === 'framework') {
+      await this.saveFramework();
+      return;
+    }
     const text: string = this.content.trim();
-    if (text.length === 0) {
+    // 结案时结论可以留空（只归档不写也成立），其余表单仍要求写点什么
+    if (text.length === 0 && this.sheetType !== 'think_done') {
       this.tip = '先写点什么吧，一句话也算。';
       return;
     }
@@ -402,6 +429,10 @@ export struct QuickSheet {
       }
     } else if (this.sheetType === 'think') {
       await addThought(text);
+      // 存完切到待办页的「待思 · 在想的」，不管从哪个 tab 记下都能立刻看见新想法（项目规则：结果要看得见）
+      switchTab(2);
+      setThinkView('open');
+      setTodoPane('think');
     } else if (this.sheetType === 'mood') {
       const idx: number = MOOD_LABELS.indexOf(this.mood);
       await addMood(today(), idx >= 0 ? idx + 1 : 3, text, null);
@@ -443,9 +474,57 @@ export struct QuickSheet {
     closeSheet();
   }
 
+  /** 至少答了一问才算数：不要求每问都写，也不强迫非答不可 */
+  private hasAnyAnswer(): boolean {
+    for (let i: number = 0; i < this.answers.length; i++) {
+      if (this.answers[i].trim().length > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 换框架：清空上一组回答，避免把 A 框架的答案带进 B 框架的问题里 */
+  private pickFramework(id: string): void {
+    if (this.fwId === id) {
+      return;
+    }
+    this.fwId = id;
+    this.answers = ['', '', '', ''];
+    this.tip = '';
+  }
+
+  /**
+   * 提问卡保存：拼成一条「手记」落进 entry 表（不建新表），出处记框架名。
+   * 存完切到语录页「全部」，新写的手记就在最上面，看得见结果。
+   */
+  private async saveFramework(): Promise<void> {
+    if (!this.hasAnyAnswer()) {
+      this.tip = '试着答一两问，一句话也算。';
+      // tip 在滚动区底部，四问一屏放不下时用户点了「存成手记」看不到拦截原因；
+      // 和结束时间校验一样用 Toast 提示（AGENTS 3.x 表单校验提示别藏在滚动区里）
+      this.getUIContext().getPromptAction().showToast({ message: this.tip, duration: 2200 });
+      return;
+    }
+    const fw: FrameworkDef = frameworkOf(this.fwId);
+    const body: string = buildFrameworkNote(fw, this.originText, this.answers);
+    await addEntry(EntryType.Note, body, fw.name, null, '');
+    bumpRevision();
+    switchTab(1);
+    setQuoteChip('全部');
+    closeSheet();
+  }
+
   /** 返回 false 表示校验没过、调用方不要关弹层（目前只有重复提醒会校验失败） */
   private async saveEdit(text: string): Promise<boolean> {
     const context: common.Context = getContext(this) as common.Context;
+    if (this.sheetType === 'think_done') {
+      // 结案：结论可空；归档后切到「想明白的」一栏，别让结案结果落进看不见的地方
+      await archiveThought(this.editId, text);
+      setThinkView('archived');
+      setTodoPane('think');
+      return true;
+    }
     if (this.sheetType === 'task') {
       const b: TodoBucket = this.bucket === '长期' ? TodoBucket.Later : TodoBucket.Today;
       let p: Priority = Priority.Mid;
@@ -575,7 +654,8 @@ export struct QuickSheet {
 
   /** 已经写了点东西：点遮罩关闭前要问一声，别让人白写 */
   private hasDraft(): boolean {
-    return this.content.trim().length > 0 || this.source.trim().length > 0 || this.url.trim().length > 0;
+    return this.content.trim().length > 0 || this.source.trim().length > 0 || this.url.trim().length > 0 ||
+      (this.sheetType === 'framework' && this.hasAnyAnswer());
   }
 
   private closeFromMask(): void {
@@ -898,13 +978,32 @@ export struct QuickSheet {
       }
     }
 
+    if (this.sheetType === 'think_done') {
+      this.fieldLabel('当时写的是')
+      Text(this.originText)
+        .width('100%')
+        .fontFamily(SERIF)
+        .fontSize(13.5)
+        .lineHeight(24)
+        .fontColor(C.ink2)
+        .maxLines(4)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .backgroundColor(C.paper2)
+        .borderRadius(S.smallRadius)
+        .padding(12)
+    }
+
+    if (this.sheetType === 'framework') {
+      this.frameworkPane()
+    } else {
     this.fieldLabel(this.sheetType === 'habit' ? '习惯名称' :
       this.sheetType === 'event' ? '安排什么' :
         this.sheetType === 'plan_rule' ? '提醒做什么' :
         this.sheetType === 'task' ? '要做的事' :
-          this.sheetType === 'growth' ? '哪一点比昨天好' : '内容')
+          this.sheetType === 'think_done' ? '想明白了什么（可不写）' :
+            this.sheetType === 'growth' ? '哪一点比昨天好' : '内容')
 
-    if (this.sheetType === 'quote' || this.sheetType === 'think' ||
+    if (this.sheetType === 'quote' || this.sheetType === 'think' || this.sheetType === 'think_done' ||
       this.sheetType === 'mood' || this.sheetType === 'growth') {
       TextArea({ placeholder: this.placeholderOf(), text: this.content })
         .width('100%')
@@ -945,6 +1044,8 @@ export struct QuickSheet {
           this.content = value;
           this.tip = '';
         })
+    }
+
     }
 
     if (this.sheetType === 'quote') {
@@ -993,6 +1094,69 @@ export struct QuickSheet {
         .margin({ top: 10 })
         .alignSelf(ItemAlign.Start)
     }
+  }
+
+  /** 提问卡表单：回显原想法 → 选框架 → 场景与出处 → 逐问作答；答完存成手记 */
+  @Builder
+  frameworkPane() {
+    this.fieldLabel('当时写的是')
+    Text(this.originText.length > 0 ? this.originText : '（原想法已删除或为空）')
+      .width('100%')
+      .fontFamily(SERIF)
+      .fontSize(13.5)
+      .lineHeight(24)
+      .fontColor(C.ink2)
+      .maxLines(4)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .backgroundColor(C.paper2)
+      .borderRadius(S.smallRadius)
+      .padding(12)
+
+    this.fieldLabel('选一个框架')
+    Flex({ wrap: FlexWrap.Wrap }) {
+      ForEach(FRAMEWORKS, (fw: FrameworkDef) => {
+        Text(fw.name)
+          .fontSize(11)
+          .fontColor(this.fwId === fw.id ? C.paper : C.ink2)
+          .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+          .borderRadius(S.pill)
+          .border({ width: 1, color: this.fwId === fw.id ? C.ink : C.rule })
+          .backgroundColor(this.fwId === fw.id ? C.ink : C.paper)
+          .margin({ right: 7, bottom: 7 })
+          .onClick(() => this.pickFramework(fw.id))
+      }, (fw: FrameworkDef) => `${fw.id}|${this.fwId === fw.id}`)
+    }
+    .width('100%')
+
+    Text(frameworkOf(this.fwId).scene)
+      .fontSize(11)
+      .fontColor(C.ink2)
+      .margin({ top: 2 })
+      .alignSelf(ItemAlign.Start)
+    Text(`—— ${frameworkOf(this.fwId).source}`)
+      .fontSize(9.5)
+      .fontColor(C.ink3)
+      .margin({ top: 4 })
+      .alignSelf(ItemAlign.Start)
+
+    ForEach(frameworkOf(this.fwId).questions, (q: string, index: number) => {
+      this.fieldLabel(`${index + 1}. ${q}`)
+      TextArea({ placeholder: '写一两句就行，可留空', text: this.answers[index] })
+        .width('100%')
+        .height(62)
+        .fontSize(13)
+        .fontColor(C.ink)
+        .placeholderColor(C.ink3)
+        .backgroundColor(C.paper2)
+        .borderRadius(S.smallRadius)
+        .padding(10)
+        .onChange((value: string) => {
+          const next: string[] = this.answers.slice();
+          next[index] = value;
+          this.answers = next;
+          this.tip = '';
+        })
+    }, (q: string, index: number) => `${this.fwId}|${index}`)
   }
 
   /** 长期待办的占位块：高度和滚轮一致，顺便说明为什么这里没有时间可选 */
@@ -1281,6 +1445,12 @@ export struct QuickSheet {
       if (this.sheetType === 'plan_rule') {
         return '编辑提醒';
       }
+      if (this.sheetType === 'think_done') {
+        return '想明白了';
+      }
+      if (this.sheetType === 'framework') {
+        return '用框架想一想';
+      }
     }
     if (this.sheetType === 'quote') {
       return '记下一点东西';
@@ -1320,6 +1490,12 @@ export struct QuickSheet {
       if (this.sheetType === 'plan_rule') {
         return '重复的日子和提醒时间都能改';
       }
+      if (this.sheetType === 'think_done') {
+        return '写一句结论，或者直接归档；不写也可以';
+      }
+      if (this.sheetType === 'framework') {
+        return '挑一个框架逐问问自己；答完存成一条手记，不评对错';
+      }
     }
     if (this.sheetType === 'quote') {
       return '语录、灵感，或者从别处剪藏的一段';
@@ -1347,6 +1523,12 @@ export struct QuickSheet {
 
   private saveLabel(): string {
     if (this.editId.length > 0) {
+      if (this.sheetType === 'think_done') {
+        return '结案';
+      }
+      if (this.sheetType === 'framework') {
+        return '存成手记';
+      }
       return this.sheetType === 'task' ? '改好' : '保存';
     }
     if (this.sheetType === 'task') {
@@ -1373,6 +1555,9 @@ export struct QuickSheet {
     }
     if (this.sheetType === 'think') {
       return '比如：阅读笔记要不要做成双链？';
+    }
+    if (this.sheetType === 'think_done') {
+      return '一句话写下想明白了什么（可不写）';
     }
     if (this.sheetType === 'mood') {
       return '现在发生了什么？';

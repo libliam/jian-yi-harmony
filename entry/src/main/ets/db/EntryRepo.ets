@@ -10,6 +10,7 @@ import { relationalStore } from '@kit.ArkData';
 import { db, newId } from './JianYiDb';
 import { EntryRow, EntryType } from './Models';
 import { str, strOrNull, num } from './RowUtil';
+import { markForReview, dropReview, REVIEW_SOURCE_ENTRY } from './ReviewRepo';
 
 const TABLE: string = 'entry';
 
@@ -115,6 +116,12 @@ export async function toggleFavorite(id: string, favorite: boolean): Promise<voi
   const predicates = new relationalStore.RdbPredicates(TABLE);
   predicates.equalTo('id', id);
   await db().update(row, predicates);
+  // 收藏即「标了要记」：进回看队列；取消收藏就退出
+  if (favorite) {
+    await markForReview(REVIEW_SOURCE_ENTRY, id);
+  } else {
+    await dropReview(REVIEW_SOURCE_ENTRY, id);
+  }
 }
 
 export async function updateEntry(id: string, content: string, source: string | null, tags: string): Promise<void> {
@@ -136,6 +143,7 @@ export async function removeEntry(id: string): Promise<void> {
   const predicates = new relationalStore.RdbPredicates(TABLE);
   predicates.equalTo('id', id);
   await db().update(row, predicates);
+  await dropReview(REVIEW_SOURCE_ENTRY, id);
 }
 
 export async function countEntries(): Promise<number> {
@@ -145,6 +153,30 @@ export async function countEntries(): Promise<number> {
   const value: number = rs.goToNextRow() ? num(rs, 'c') : 0;
   rs.close();
   return value;
+}
+
+/**
+ * 旧句重遇用：收藏的语录优先；一条收藏都没有时回退到全部语录。
+ * 按创建时间正序返回，卡片按「天」取模轮换，同一天稳定、跨天换一条。
+ */
+export async function listResurfaceQuotes(): Promise<EntryRow[]> {
+  const favorite: EntryRow[] = await queryQuotes(true);
+  if (favorite.length > 0) {
+    return favorite;
+  }
+  return queryQuotes(false);
+}
+
+async function queryQuotes(favoriteOnly: boolean): Promise<EntryRow[]> {
+  const sql: string = favoriteOnly
+    ? `SELECT * FROM entry
+       WHERE deleted_at IS NULL AND type = 'quote' AND favorite = 1
+       ORDER BY created_at ASC, id ASC`
+    : `SELECT * FROM entry
+       WHERE deleted_at IS NULL AND type = 'quote'
+       ORDER BY created_at ASC, id ASC`;
+  const rs: relationalStore.ResultSet = await db().querySql(sql);
+  return collect(rs);
 }
 
 function collect(rs: relationalStore.ResultSet): EntryRow[] {

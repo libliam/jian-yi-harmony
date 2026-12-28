@@ -19,6 +19,8 @@ import {
 } from '../common/DateUtil';
 import { SearchButton, SettingsButton } from './Parts';
 import { GrowthCard } from './GrowthCard';
+import { ResurfaceCard } from './ResurfaceCard';
+import { ReviewCard } from './ReviewCard';
 
 interface HabitBrief {
   id: string;
@@ -226,6 +228,8 @@ export struct TodayView {
         .margin({ top: 22 })
 
         GrowthCard()
+        ResurfaceCard()
+        ReviewCard()
         this.todoBriefCard()
         this.habitCard()
         this.moodCard()

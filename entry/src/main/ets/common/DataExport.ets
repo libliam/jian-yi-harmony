@@ -59,7 +59,7 @@ interface OutFile {
 /** 需要从毫秒时间戳转成可读时间的列（其余数字列保持原值） */
 const TIME_COLS: string[] = [
   'created_at', 'updated_at', 'deleted_at', 'done_at', 'due_at', 'start_at', 'end_at',
-  'last_thought_at', 'added_at'
+  'last_thought_at', 'added_at', 'finished_at'
 ];
 
 const WEEK_LABELS: string[] = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -136,8 +136,19 @@ const CSV_SPECS: CsvSpec[] = [
       { key: 'file_path', label: '文件路径' }, { key: 'format', label: '格式' }, { key: 'cover_path', label: '封面路径' },
       { key: 'total_pages', label: '总页数' }, { key: 'last_chapter', label: '当前章节' },
       { key: 'last_offset', label: '章内位置' }, { key: 'percent', label: '阅读进度' },
-      { key: 'added_at', label: '加入时间' }, { key: 'created_at', label: '创建时间' },
+      { key: 'added_at', label: '加入时间' }, { key: 'finished_at', label: '合上时间' },
+      { key: 'purpose', label: '阅读目的' },
+      { key: 'created_at', label: '创建时间' },
       { key: 'updated_at', label: '更新时间' }, { key: 'deleted_at', label: '删除时间' }
+    ]
+  },
+  {
+    table: 'toc_mark',
+    cols: [
+      { key: 'id', label: '编号' }, { key: 'book_id', label: '书籍编号' }, { key: 'entry_key', label: '目录项键' },
+      { key: 'spine_index', label: '章节序号' }, { key: 'title', label: '目录项' },
+      { key: 'created_at', label: '创建时间' }, { key: 'updated_at', label: '更新时间' },
+      { key: 'deleted_at', label: '删除时间' }
     ]
   },
   {
@@ -864,7 +875,11 @@ function appendBooks(lines: string[], rows: RowMap[]): void {
     const author: string = s(r, 'author');
     const pct: number = Math.round(n(r, 'percent') * 100);
     const head: string = author.length > 0 ? `《${s(r, 'title')}》 ${author}` : `《${s(r, 'title')}》`;
-    lines.push(`- ${head} · 已读 ${pct}% · 第 ${n(r, 'last_chapter') + 1} 章`);
+    const closed: string = n(r, 'finished_at') > 0 ? ' · 已合上' : '';
+    const rawPurpose: string = s(r, 'purpose').replace(/\s+/g, ' ').trim();
+    const purpose: string = rawPurpose.length > 40 ? `${rawPurpose.substring(0, 40)}…` : rawPurpose;
+    const aim: string = purpose.length > 0 ? ` · 阅读目的：${purpose}` : '';
+    lines.push(`- ${head} · 已读 ${pct}% · 第 ${n(r, 'last_chapter') + 1} 章${closed}${aim}`);
   }
   lines.push('');
 }

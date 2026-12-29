@@ -565,7 +565,7 @@ export struct SettingsView {
           .margin({ top: 24, bottom: 8 })
 
         Row() {
-          Text('数据只存在这台设备上，卸载简忆会全部清除。换机或卸载前，请先导出一份备份。')
+          Text('数据只存在这台设备上，卸载简忆会全部清除。换机或卸载前，请先导出一份备份。电子书正文文件不包含在备份里，换机或重装后需要重新导入电子书，阅读进度、摘录和语录会恢复。')
             .fontSize(10.5)
             .fontColor(C.cinnabar)
             .lineHeight(18)

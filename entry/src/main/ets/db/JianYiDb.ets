@@ -19,7 +19,7 @@ const META_PREF: string = 'jianyi_meta';
 const ENC_FLAG_KEY: string = 'db_encrypted_v1';
 
 /** 每次改表结构，版本号 +1，并在 migrate() 里追加一段；禁止直接改建表语句 */
-export const DB_VERSION: number = 7;
+export const DB_VERSION: number = 9;
 
 /**
  * 建表语句
@@ -252,6 +252,35 @@ const DDL_V7: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_review_source ON review(source_type, source_id)`
 ];
 
+/**
+ * v8：「合上书」收尾。book.finished_at 记录合上时间（毫秒），NULL 表示还没合上。
+ * 可空：老书升级后都是 NULL；读完（percent 到 1）与合上（做过收尾）是两件事。
+ */
+const DDL_V8: string[] = [
+  'ALTER TABLE book ADD COLUMN finished_at INTEGER'
+];
+
+/**
+ * v9：阅读目的 + 目录重点。
+ * book.purpose 是每本书的一段阅读目的（可空，老书升级后为 NULL）；
+ * toc_mark 记录目录里标了重点的项：entry_key 来自目录项 href（同名目录项加序号兜底），
+ * 软删除与其它表一致，重新标星复用同一行。
+ */
+const DDL_V9: string[] = [
+  'ALTER TABLE book ADD COLUMN purpose TEXT',
+  `CREATE TABLE IF NOT EXISTS toc_mark (
+    id           TEXT PRIMARY KEY,
+    book_id      TEXT NOT NULL,
+    entry_key    TEXT NOT NULL,
+    spine_index  INTEGER NOT NULL DEFAULT -1,
+    title        TEXT NOT NULL,
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL,
+    deleted_at   INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_toc_mark_book ON toc_mark(book_id)`
+];
+
 /** 全局单例：整个应用只开一个 RdbStore，重复打开会锁库 */
 let store: relationalStore.RdbStore | null = null;
 /**
@@ -445,6 +474,34 @@ async function migrate(s: relationalStore.RdbStore): Promise<void> {
       s.rollBack();
       const e = err as BusinessError;
       throw new Error(`数据库迁移到 v7 失败：${e.message}`);
+    }
+  }
+
+  if (current < 8) {
+    s.beginTransaction();
+    try {
+      for (const sql of DDL_V8) {
+        await s.executeSql(sql);
+      }
+      s.commit();
+    } catch (err) {
+      s.rollBack();
+      const e = err as BusinessError;
+      throw new Error(`数据库迁移到 v8 失败：${e.message}`);
+    }
+  }
+
+  if (current < 9) {
+    s.beginTransaction();
+    try {
+      for (const sql of DDL_V9) {
+        await s.executeSql(sql);
+      }
+      s.commit();
+    } catch (err) {
+      s.rollBack();
+      const e = err as BusinessError;
+      throw new Error(`数据库迁移到 v9 失败：${e.message}`);
     }
   }
 

@@ -190,6 +190,21 @@ export interface BookRow extends BaseRow {
   lastOffset: number;
   percent: number;
   addedAt: number;
+  /** 合上书（收尾）的时间戳；null 表示还没做过收尾。percent 到 1 只算读完，不等于合上 */
+  finishedAt: number | null;
+  /** 阅读目的：每次翻开前先想起为什么读它；null 表示还没写 */
+  purpose: string | null;
+}
+
+/**
+ * 目录重点：给某本书的某个目录项标星。
+ * entryKey 由目录项 href 派生（BookCatalog.ets），与书脊位置解耦；软删除可恢复。
+ */
+export interface TocMarkRow extends BaseRow {
+  bookId: string;
+  entryKey: string;
+  spineIndex: number;
+  title: string;
 }
 
 /**

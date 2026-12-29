@@ -29,13 +29,13 @@
 | 平台 | HarmonyOS NEXT，`compatibleSdkVersion 6.1.1(24)`，`targetSdkVersion 26.0.1` |
 | 编译 | DevEco Studio 5.0+；本机装有 DevEco Studio 26 + `devecocli`，Agent 可 `devecocli build` 真编译（2026-11-16 起可用，见 3.9 附注） |
 | 入口 Ability | `entry/src/main/ets/entryability/EntryAbility.ets` → `loadContent('pages/Index')` |
-| 页面注册 | `entry/src/main/resources/base/profile/main_pages.json`（**7 个 `@Entry` 页面**，Index 第一为启动页） |
+| 页面注册 | `entry/src/main/resources/base/profile/main_pages.json`（**9 个 `@Entry` 页面**，Index 第一为启动页） |
 | 主页面 | `entry/src/main/ets/pages/Index.ets`（页面栈底） |
-| 独立页面 | `pages/SearchPage.ets`（搜索）、`pages/SubPage.ets`（习惯/心情/摘录/阅读）、`pages/GrowthPage.ets`（微光回顾）、`pages/ReaderPage.ets`（阅读）、`pages/LockPage.ets`（应用锁）、`pages/SettingsPage.ets`（设置） |
+| 独立页面 | `pages/SearchPage.ets`（搜索）、`pages/SubPage.ets`（习惯/心情/摘录/阅读）、`pages/GrowthPage.ets`（微光回顾）、`pages/ReaderPage.ets`（阅读）、`pages/BookCatalogPage.ets`（目录）、`pages/BookClosePage.ets`（合上书）、`pages/LockPage.ets`（应用锁）、`pages/SettingsPage.ets`（设置） |
 | 五个主视图 | `view/TodayView / QuoteView / TodoView / ReaderView / PlanView` |
 | 全局弹层 | `view/QuickSheet`（录入），在 Index / SubPage / GrowthPage 各渲染一份，靠 `uiSheet` 控制 |
 | 状态总线 | `common/Bus.ets`，AppStorage：`dbRevision` 与 `uiTab/uiTodoPane/uiSheet/uiSub/uiQuoteId/uiPlanDate`；`bumpRevision()` 是全局刷新总线，各视图 `@Watch('onRev')` 重拉；导航动作走 `UIContext.getRouter()` |
-| 数据层 | `entry/src/main/ets/db/`，SQLite `databases/jianyi.db`，**DB v7：12 张表 + 12 个仓库**（含 `plan_rule` / `PlanRuleRepo` 与 `review` / `ReviewRepo`，见 3.29 / 3.36；v6 给 `thought` 加 `conclusion`，v7 建回看排期 `review` 表）；`Seed.ets` 的 `SEED_ENABLED = false`，示例数据已由 `clearDemoDataIfNeeded()` 一次性清理 |
+| 数据层 | `entry/src/main/ets/db/`，SQLite `databases/jianyi.db`，**DB v9：13 张表 + 13 个仓库**（含 `plan_rule` / `PlanRuleRepo`、`review` / `ReviewRepo`、`toc_mark` / `TocMarkRepo`，见 3.29 / 3.35 / 3.36 / 3.38；v6 给 `thought` 加 `conclusion`，v7 建回看排期 `review` 表，v8 给 `book` 加 `finished_at` 合上时间，v9 给 `book` 加 `purpose` 阅读目的并建目录重点 `toc_mark` 表）；`Seed.ets` 的 `SEED_ENABLED = false`，示例数据已由 `clearDemoDataIfNeeded()` 一次性清理 |
 | 微光模块 | `db/GrowthRepo.ets` + `common/GrowthTag.ets`（本地推断）+ `common/GrowthAnalysis.ets`（现算统计）+ `view/GrowthCard.ets`（一步录入）+ `view/GrowthView.ets`（回顾），设计取舍见 3.6 |
 | 通知提醒 | `common/Reminder.ets`（每晚回顾）+ `common/BizReminder.ets`（待办汇总 / 习惯 / 日程）+ `module.json5` 的 `PUBLISH_AGENT_REMINDER` 权限；reminderId 映射存 Preferences `jianyi_meta` |
 | 应用图标 | `design/generate_icon.py` 生成；AppScope 与 entry **两套**分层资源 + `startIcon.png`，见 3.5 |
@@ -284,7 +284,7 @@
 
 - **中间点击带**：从「36% 宽 × 全高」改成「100% 宽 × 34% 高（居中）」。之前全高会吃掉上下区域内阅读器自己的点击翻页；现在上下两条回归阅读器，只有中间横带开设置。横向手势转发仍挂在中间带上（分页模式）。
 - **行距**：`ReaderSetting.lineHeight` 是**倍数**（不是 vp），三档 `1.5 / 1.8 / 2.2`（紧凑 / 标准 / 宽松），随字号等一起落 `ReaderPrefs`。滚动模式的 Text 用 `.lineHeight(fontSize * lineHeight)` 对齐同一套效果。
-- **上下滑动 Reader Kit 不支持**：`flipMode` 官方只有 `'0'` 仿真 / `'1'` 横滑，没有滚动。要上下滚只能自绘：`getSpineItemContent(i)` 取每章 XHTML → `htmlToText()` 去标签与实体 → `List` 逐章渲染，`onScrollIndex` 时补齐 `first-1 … last+2` 章（懒加载，不一次解析整本）。
+- **上下滑动 Reader Kit 不支持**：`flipMode` 官方只有 `'0'` 仿真 / `'1'` 横滑，没有滚动。要上下滚只能自绘：`getSpineItemContent(i)` 取每章 XHTML → （2026-12-28 起改为 `common/BookHtml.ets` 解析成富文本块，见 3.37；此前是 `htmlToText()` 剥标签）→ `List` 逐章渲染，`onScrollIndex` 时补齐 `first-1 … last+2` 章（懒加载，不一次解析整本）。
   - **切模式时绝对不能 `releaseBook()`**：释放后解析器内部的章节读取会一直 pending，页面表现为**无限加载圈**（本轮踩到并已修）。正确做法是让 `ReadPageComponent` 常驻、只切 `visibility`（`Visibility.None`），controller / handler 全程可用，切回分页无需重新 `init`。
   - 条件渲染 `if` 掉 `ReadPageComponent` 会销毁组件，回到分页时 `onReaderReady` 可能不再触发 → 白屏。用 `visibility` 而不是 `if`，是这轮最重要的结构决定。
   - `pageShow` 回调在滚动模式下直接 return，否则隐藏的阅读器会把 `currentChapter` 改回去。
@@ -302,7 +302,7 @@
 
 **为什么只能做在自绘的滚动阅读里**：Reader Kit 的 `ReaderComponentController` 全部公开能力只有 8 个方法（`init / startPlay / flipPage / setPageConfig / releaseBook / registerBookParser / on / off`）+ 2 个事件（`pageShow / resourceRequest`），**没有任何文本选择、长按、高亮接口**。原生分页组件里的选中内容拿不到，所以长按摘录只能在自绘的段落 Text 上做 —— 这也是当初保留「上下滑动」的原因。
 
-- **从「章级 List」改成「段落级 List」**。章级 List 的 `scrollToIndex` 只能滚到章首，用户还得自己在章里找；段落级才能直接定位到那一段。`htmlToText()` 把 `</p></div><h*>` 换成换行后，按换行切段（`splitParagraphs`），一章展开成 N 个 `ParaBlock`。
+- **从「章级 List」改成「段落级 List」**。章级 List 的 `scrollToIndex` 只能滚到章首，用户还得自己在章里找；段落级才能直接定位到那一段。（当时 `htmlToText()` 把 `</p></div><h*>` 换成换行后按换行切段；2026-12-28 起改为 `BookHtml.ets` 富文本块，见 3.37，语义不变。）
 - **锚点用 `chapter + paraIndex`，不用字符偏移**。段落边界只由原文换行决定，改字号 / 行距不会让段落序号漂移；字符偏移则会。
 - **只从「进页面那一章」往后铺，前面的章合并成一块提示（`HEAD_KEY`）**。这是本轮最贵的一课：一开始给每章都留 90 高的占位块，然后用 `initialIndex`/`scrollToIndex` 按下标定位 —— **永远停在书首**。因为占位块 90、真实章几千像素，按下标算出的偏移量严重偏小，前面几章一展开就把当前位置推到屏幕外。从当前章开始铺，`initialIndex` 指向的就是真正的当前位置，完全不依赖高度估算；用户想回看前面的章走目录（顶部那行会明说）。
   - 相关：`List` 刚挂载时布局没完成，`scrollToIndex` 会**静默失败**（不抛错、不滚动）。已改成 `initialIndex` 为主、`setTimeout(90)` 的 `scrollToIndex` 只给「回原文」补精确定位。
@@ -652,3 +652,135 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 - **P1-1 轻量间隔回看（DB v7）**：`JianYiDb.DDL_V7` 新建 `review` 表（`source_type` entry/thought、`source_id`、`level`、`due_at`、`last_seen_at` + 公共软删除列）；`BackupSchema` / CSV 规格同步加 `review`（标签「回看排期」）。`db/ReviewRepo.ets`：`markForReview`（首次 +3 天；已在计划里不重置；level≥3 再标记则从头开始）、`advanceReview`（0→1 下次 +7 天、1→2 下次 +21 天、2→3 走完）、`listDueReviews(now, 3)`（查询前 `syncReviewMarks` 给收藏语录 / 已结案待思补排期并软删孤儿行，JOIN 源表取内容，源条目失效自动不显示）。入池：语录复用 `favorite`（`EntryRepo.toggleFavorite` / `removeEntry` 同步排期），待思用已结案（`ThoughtRepo.archiveThought` / `reopenThought` / `removeThought` 同步排期）；**摘录暂不做**。`view/ReviewCard.ets` 挂今日页 `ResurfaceCard` 后：最多 3 条，首句 + 来源，点开看全文（待思带结案结论），点「看过了」才顺延；无打卡 / 红点 / 断签。**跨天自然到期只用排期时间与备份 JSON 核对，未真机等 3 天。**
 - **待思点按确认**：`TodoView` 单击待思不再直接 `bumpThought`，改 `confirmThink` 弹 `showAlertDialog`「记一次想过？」（显示原想法与当前次数，算了 / 记一次）；确认才 +1；顶部提示「点一下记一次 · 长按可结案」。
 - **真机验证要点**：v6→v7 覆盖安装保留数据；升级前已有收藏 / 已结案被补排期（due=now）直接出现在「今天回看」；看过后逐条消失；取消再收藏的条目不进今天回看；备份 JSON `schemaVersion: 7` 核对 `level` / `due_at` 差值（3 天 / 7 天）与软删正确。
+
+---
+
+## 3.36 P1-3「合上书」：读完一本书的收尾（2026-12-28，2026-12-29 真机验过主要流程）
+
+- **DB v8**：`DDL_V8` 只做 `ALTER TABLE book ADD COLUMN finished_at INTEGER`；`BookRow.finishedAt: number | null`、`BookRepo.mapBook` 用 `numOrNull`；`BackupSchema` book 列、CSV 规格（「合上时间」）、`TIME_COLS`、Markdown 总览「· 已合上」同步。旧备份缺该列走 NULL。
+- **读完后与合上分开**：`percent >= 1` 只是读到末尾；`finished_at` 非空才算合上。不自动弹页。`BookRepo.finishBook(id)` 写 `finished_at=now + percent=1`（已合上的不重复改时间）；`currentReading()` 加 `isNull('finished_at')`，已合上的书不会占「继续阅读」卡。
+- **新页面 `pages/BookClosePage.ets`**（注册 `main_pages.json`，`Bus.openBookClose(id)` 写 `uiCloseBookId` 后 push）：
+  - 摘录升格语录：`addEntry(Quote, 原文[+空行+感悟], 作者《书名》, null, '')`；已收下判断不靠新列——`EntryRepo.listQuotesBySource(source)` 查同出处语录，content 等于原文或以 `原文\n` 开头即已收下。
+  - 读后感存 `note` 手记（source 同上），落语录页「全部」；可写多条；提示文案统一走页内 hint。
+  - 主按钮固定在滚动区外：「合上这本书」→ `finishBook` + Toast + back；已合上时变「回书架」。
+- **入口**：`ReaderPage` 设置面板末尾「读完了 / 合上书 ›」；`ReaderView` 顶部对 `percent>=1 && finishedAt===null` 的书显示「读完了」提示卡「去合上 ›」；书架卡片进度文字区分未开始 / 已读 N% / 已读完·待合上 / 已合上·MM.DD，卡片 ForEach key 带上 `finishedAt`、提示卡状态由 `load()` 算到 `pendingBook`。
+- **真机验证（2026-12-29，用新导入的《长安的荔枝》走完整流程）**：v8→v9 连续覆盖安装后书架旧书在原位、进度未丢；设置面板末尾「读完了 / 合上书 ›」进收尾页（显示摘录 1 条、值得记？）；点「收为语录」→ 按钮变「已收进语录」、hint 出现，返回再进仍显示已收下（按同出处 content 判断的去重有效，语录页「全部」多了一条，出处《长安的荔枝》）；点「合上这本书」→ 自动回阅读页，返回键回书架显示「已合上 · 12.29」、顶部在读数 3→2；导出备份（schemaVersion 9）后用同份备份「覆盖」恢复→ 回到「已读 27%」、在读数恢复 3（**finishBook 后可用覆盖恢复回退，测试不污染真实进度**）。
+- **未真机验**：书架顶部「读完了 · 去合上」提示卡（需 percent≥1 且未合上的书）、读后感输入保存与显示、已合上的书再进收尾页的「回书架」按钮。
+- **踩坑提示**：`book.finished_at` 恢复靠备份；手机上的 `files/books/` 沙箱里实际只有新导入的书，旧书（此前卸载清数据前导入的）正文文件已丢，点开报「正文解析失败」——见 3.39。
+
+---
+
+## 3.37 上下滚动阅读保留格式：XHTML 轻量解析成富文本（2026-12-28，2026-12-29 真机验过）
+
+**调研结论**：Reader Kit 最新公开 API（本机 SDK `.d.ts` + 华为官方文档 2026-10 更新）仍只有 `flipMode` `'0'` 仿真 / `'1'` 横滑，**没有上下滚动模式**；官方阅读 App 的上下滑动是其私有引擎，第三方拿不到。原「上下」用 `htmlToText()` 剥标签，标题 / 加粗 / 斜体 / 引用 / 列表 / 图片全丢 —— 这是自绘实现方式的粗糙，不是必须丢。
+
+**方案（用户选定：原生富文本排版，不引入 WebView）**：
+
+- 新增 `common/BookHtml.ets`（纯字符串扫描，无 DOM）：`parseChapterHtml(html)` → `RichBlock[]`，块类型 `p / h / quote / li / hr / image`，行内 `runs: TextRun[]`（text / bold / italic / underline / strike / size）。
+  - 保留：h1–h6 层级字号与加粗、`b/strong/i/em/u/s/strike/del/sub/sup/small/big`、`blockquote` 左边线、`ul/ol > li` 圆点、`hr`、`img`、`br` 分段；解析 `<style>` 里简单的标签 / `.class` / `#id` 规则与内联 `style`（`font-size / font-weight / font-style / text-decoration / text-align / text-indent / display:none`）。复杂选择器（后代 / 伪类）跳过，不还原多栏 / 浮动等复杂版式。
+  - `resolveImagePaths(chapterHref, src)` 生成候选路径（规范化相对路径 / 原始 src / 文件名 / decode 后），`ReaderPage.loadChapterImage()` 用 `handler.getResourceContent(chapter, path)` 取图 → `image.createImageSource(buf).createPixelMap()` → `Image(pixelMap)`；图片块状态 `imgState 0/1/2/3` 改进 ForEach key 只重画该块，离开页面 / 重建列表 `releaseImages()`。
+- `ReaderPage`：
+  - `ParaBlock` 增 `kind / runs / heading / align / indent / size / imageSrc / imgState / aspect`；`text` 仍是 runs 拼接后的纯文本（**逐字对应**），摘录 `onTextSelected` / 整段摘录 / 跳回锚点逻辑不变。
+  - `richParagraph`：`Text('', { controller }) { ForEach(runs => Span) }`，整段一个 Text，Span 分别设 fontWeight / fontStyle / fontSize / fontColor / decoration；Text 设 lineHeight / textAlign（按 `align`）/ textIndent / copyOption / selection 回调 / 长按菜单。`Span` 的装饰属性名是 **`.decoration()` 不是 `.textDecoration()`**（编译报错点）。
+  - **段落序号只数文字块**：`hr` / `image` 不占 `paraIndex`（key 用 `c{ch}-x{j}`），升级前存的摘录锚点（旧 `htmlToText` 本来就不数图片 / 分隔线）仍指向原段。
+  - 图片解码失败显示「（图片未能加载）」小字，不阻断阅读；插图在退出阅读页 / 切换分页模式 / 重建滚动列表时释放（不按屏回收，图多的书可能占内存）。
+- **验证**：`hvigorw assembleHap` BUILD SUCCESSFUL；Node 构造样例核对解析全部符合预期。**真机验证（2026-12-29）**：①《长安的荔枝》切「上下」→ 章标题「第二章」居中放大加粗、正文按段滚动、章节之间无缝衔接（后续章懒加载展开可见）、长按段落弹「摘录这一段 / 复制」、点摘录进摘录面板且原文正确（Span 富文本的选区下标没漂）、目录跳章在滚动模式下重建列表并定位到该章；② 自建测试 EPUB（h1/h2、b/i/u/s 行内混排、blockquote、ul/li、hr、`<img>`、`font-size`、`.class` 加粗，推送到 `/storage/media/100/local/files/Docs/Download` 再从 App 导入）→ 全部按预期渲染，插图经 `getResourceContent(chapter, 'images/sample.png')` 取到并显示（候选路径首个命中），加载完成后只重画该块、不丢滚动位置。**未验**：图片取不到时的「（图片未能加载）」占位、夜间模式配色、字号/行距切换即时生效、图片多的书内存、SVG 封面页（titlepage 用 `<svg><image>` 解析不出，分页模式不受影响，滚动模式从目录首章开始即可）。
+
+---
+
+## 3.38 阅读增强：阅读目的 + 独立目录页（2026-12-29，编译通过，真机验过主体）
+
+**需求**：每本书可写一段「阅读目的」，每次翻开先提醒自己为什么读；目录做成独立页面，能看全书骨架、标重点、看页码并快速跳章（前提是书有目录）。
+
+**数据层（DB v9）**：
+- `DDL_V9`：`ALTER TABLE book ADD COLUMN purpose TEXT` + 建 `toc_mark` 表（`id / book_id / entry_key / spine_index / title / created_at / updated_at / deleted_at` + `idx_toc_mark_book`）。`BookRow.purpose: string | null`；新增 `TocMarkRow`。`BookRepo.setBookPurpose(id, text|null)`；新增 `db/TocMarkRepo.ets`（`listTocMarks(bookId)`、`setTocMark(bookId, entryKey, spineIndex, title, marked)`——同一 `entry_key` 只有一行，取消写 `deleted_at`，重新标星复活旧行不重复插入）。
+- `BackupSchema`：book 列加 `purpose`，新增 `toc_mark`（标签「目录重点」）；`DataExport` CSV 的 book 加「阅读目的」列、新增 toc_mark CSV，Markdown 总览书籍行带「阅读目的：…」（截 40 字）。旧备份恢复：缺 `purpose` 走 NULL、缺 `toc_mark` 整表为空；旧版恢复 overwrite 会先 `DELETE FROM toc_mark`，这是预期。
+
+**目录解析共用（`common/BookCatalog.ets`，新）**：
+- `CatalogEntry { key, name, level, spineIndex, domPos }`；`key` 由目录项 `href` 派生（空 href 用 `name:` 前缀，重复追加 `|序号`），存重点标记用，不用书脊位置（章节重排不影响旧标记）。
+- `catalogFromHandler(handler)` 是原来 ReaderPage 里 `buildCatalog` 的逻辑迁移；`loadBookCatalog(book)` 仅兜底。
+- **目录页不重新开解析器**：`ReaderPage.openCatalog()` 把目录、当前章、页码总数放进进程内 `CatalogSession`（`setCatalogSession` / `getCatalogSession`），再 `Bus.openBookCatalog(bookId, chapter)` push 目录页；目录页优先取 session，取不到才 `loadBookCatalog` 兜底。原因：阅读页的 Reader Kit 句柄仍占着同一本书，且打开目录页要快。
+
+**阅读目的（`ReaderPage`）**：
+- 进书 `aboutToAppear` 读到 `book.purpose` 非空且不是摘录跳回时，弹一次 `purposeIntroPanel`（读前 · 阅读目的 / 书名 / 目的正文可滚 / 「修改」「开始读」）；点遮罩或「开始读」收起，本次进入不再弹。同一页从目录页 back 回阅读页不重弹（只在 `aboutToAppear` 触发）。
+- 设置面板在「目录」行后新增「阅读目的」行（右侧显示一行摘要或「还没写」），点开 `purposePanel`（TextArea + 主按钮；留空保存 = 清空，空且原来也没写过时按钮禁用并降透明度）；保存 `setBookPurpose` → 更新本地 `purpose` → `bumpRevision()` → Toast。夜间模式配色跟随 `nightMode`。
+- **新增 `ReaderPage.onBackPress()`**：系统返回先关 `excerptShown → purposeShown → purposeIntroShown → settingShown`，都没开的才 `return false` 交给系统 pop（以前设置面板开着按返回会直接退出阅读页）。
+
+**独立目录页（`pages/BookCatalogPage.ets`，新；注册 `main_pages.json`）**：
+- 入口仍是阅读页设置面板第一行「目录」（点击 `openCatalog`，不再在本页弹 68% 抽屉；旧 `catalogPanel` / `catalogShown` 已删）。`Bus.openBookCatalog(bookId, currentChapter)` 写 `uiCatalogBook / uiCatalogCurrent` 并清空跳转信号后 push `pages/BookCatalogPage`。
+- 页面：`‹ 返回` 标题栏 → 书名 + `作者 · 共 N 页 · 当前第 K 页` → 分段 chip「全部 N / 重点 M」→ 一行说明（仅当有目录）→ 目录 List（层级缩进 `level*14`，当前章朱砂色加粗；右侧「第 N 页」小字（= `spineIndex+1`，沿用书架把书脊当页码的约定，EPUB 无固定页码）；最右 ☆/★ 44×44 热区标重点）。空态：无目录 / 重点为空各一句引导。配色跟随 `loadReaderPrefs().night`（避免夜里进目录闪白）。
+- 标重点：点 ☆/★ → `setTocMark` 写库并更新 `markedKeys`（`@State string[]`）；`ForEach` key 含 mark/current 状态，只有该行重画。`filter==='marked'` 时 `visibleList()` 只返回已标条目，取消后立即从该栏消失。
+- 跳转：点目录条或右侧页码 → `Bus.setCatalogJump(spineIndex, domPos)` 写 `uiCatalogJumpSpine / uiCatalogJumpDom` → `router.back()` 回阅读页；`ReaderPage.onPageShow` 发现 jump spine ≥ 0 且 `ready` 时先清信号再 `jumpToChapter(spineIndex, domPos)`（滚动模式重建/滚到该章，分页模式 `startPlay(spineIndex, domPos)`）。不重新打开阅读页，保留原阅读器实例与进度。
+- 无目录的书点「目录」仍进目录页看空态提示，不报错。
+
+**验证**：`hvigorw assembleHap` BUILD SUCCESSFUL，无编译错误。**真机验证（2026-12-29，用新导入的《长安的荔枝》，v8→v9 覆盖安装后）**：
+1. 旧书、进度、收藏都在；v8→v9 迁移正常（备份 JSON `schemaVersion: 9` 含 `toc_mark` 表）。
+2. 设置面板「阅读目的」行显示「还没写」→ 点开弹层输入并保存 → 收起后该行显示一行摘要；退出阅读页再进（同一本书）弹「读前 · 阅读目的」卡（标题 / 书名 / 目的正文 / 修改 / 开始读）→「开始读」收起进入正文；目的卡开着按系统返回只关卡片、不退出阅读页。**未验**：清空目的、读前卡里点「修改」、摘录跳回原文不弹卡。
+3. 设置面板第一行「目录」进独立目录页：显示 `佚名 · 共 22 页 · 当前第 1 页`、`全部 6 / 重点 0`、6 章带层级页码（第 3/6/9/12/15/18 页）与 ☆；点第二章 ☆ → 变 ★、`重点 1`；切「重点」分段只剩第二章；点该条目 → 自动返回阅读页并跳到第二章首（仿真模式）；切「上下」滚动模式后从目录点第一章 → 回到阅读页从第一章开始铺开（重建列表）。**未验**：取消 ☆（重点栏立即消失 / 不新增重复行）、重启后重点仍在、无目录空态、夜间模式目录页与目的弹层、目录页系统返回键（用 ‹ 返回 测过）。
+4. 设置面板开着按系统返回 → 只关面板，仍在阅读页；再按返回才回书架（验证 3.35/3.38 的 `onBackPress`）。
+5. 备份 JSON 核对：`schemaVersion: 9`，book.purpose 为所写文本，`toc_mark` 1 行（第二章，spine_index 5，entry_key 为 `text/part0002_hw_0.html#1T140-…`），excerpt 1 行；用同一份备份「覆盖」恢复成功（写入 16 条），说明新增表/列能完整往返。
+
+---
+
+## 3.39 真机验证时发现的已知问题：旧书正文文件丢失（2026-12-29，未改代码）
+
+- **现象**：手机上《被讨厌的勇气》（34%）与《毛泽东选集》（2%）仍显示在书架、进度也在，但点开阅读页只显示「正文解析失败：文件可能已损坏或格式不支持。」。
+- **原因**：书内容是导入时复制到应用沙箱 `files/books/book_<ts>.epub` 的；之前调试过程中卸载 / 清数据把这份副本删了，**全量备份 JSON 不含电子书正文，恢复也带不回来**。手机原始 EPUB 仍在 `我的手机/Docs`（底层 `/storage/media/100/local/files/Docs/`），测试时用文件选择器重新导入《长安的荔枝》即正常打开。
+- **当前缺口**：
+  1. `ReaderPage` 对 `handlerFor() === null` 统一显示「文件可能已损坏或格式不支持」，文件丢失时也应给可操作的提示（例如「正文文件已丢失（卸载重装或清数据会删掉导入的电子书），请重新导入」）；
+  2. 书架卡片没有删除 / 移出书架入口（`BookRepo.removeBook` 已存在但无 UI），重新导入同名书后旧失效记录会留在书架上占位；
+  3. 备份 / 恢复提示未说明「电子书正文不在备份内，换机或重装后需重新导入」。
+- **待用户决定**：是否补以上三点（提示文案、书架删除入口、备份说明）；目前未动代码。
+
+---
+
+## 3.40 上下滚动排版保真补齐 + 旧书正文丢失的三处缺口（2026-12-29，已真机验证）
+
+### A. 上下滚动的排版差距（用户真机反馈：标题前小图标变全屏大图、间距与换行不对）
+根因与修法：
+1. **外链 CSS 没加载**：EPUB 的 `margin / text-indent / 标题字号 / 图片宽高` 大部分写在 `<link rel="stylesheet">` 指向的外部样式表里，之前只解析章内 `<style>`。
+   - `ReaderPage.collectLinkedCss(chapter, html)` 用 `readResource(chapter, href)`（`getResourceContent` + `resolveImagePaths` 候选路径）取回 CSS 文本，交给 `parseChapterHtml(html, extraCss)`；解析顺序是外链 CSS 先、章内 `<style>` 后（与浏览器一致）。
+   - `BookHtml` 新增 CSS 解析：`margin` 简写（1/2/3/4 值，注意 2 值时上下都取第 1 个值）/ `margin-top` / `margin-bottom`（em，px/16、pt/12）、`width` / `height`（保留 px→vp、em、%、无单位按 px）；`RichBlock` 加 `marginTop / marginBottom / spaceBefore`，解析结束后按相邻块 `max(上一块 mb*size, 本块 mt*size)` 折叠成 `spaceBefore`，渲染时 `top = fontSize * spaceBefore`（章首仍 26vp）。CSS 没写 margin 的块用保底值（正文下 0.6em、标题上下 0.5/0.6、图/线 0.6）。
+2. **`<br>` 之前被当成拆段**：改为段内换行（往 runs 追加 `\n`，首尾在 flush 时裁掉），双 `<br>` 保留空行，不再多出段间距；`b.text` 含 `\n`，摘录下标一致。
+3. **图片尺寸与行内图片**：
+   - `RichBlock` 加 `imgWidth / imgWidthUnit / imgHeight / imgHeightUnit`；`TextRun` 加可选 `imageSrc` 与同样四个尺寸字段。`<img>`（以及 `svg` 里的 `<image xlink:href>`，用于 EPUB 封面）不再立刻 flush：先作为待定行内图放进 runs；如果这一块到结束都没有文字，`flush()` 把纯图片块降级成 `kind:'image'` 的块级图。`<h2><img class="dian" .../>标题</h2>` 因此成为「行内小图 + 标题文字」同一块。
+   - 尺寸来源：CSS 规则（`.class` / 标签 / `#id` / 内联 style）的 width/height 优先，其次 HTML `width`/`height` 属性。`.dian { height:14px; width:auto }` 解析成高 14vp、宽按图片比例算（约 14.4vp）。
+   - 行内图用 `ImageSpan(pm)` 渲染在 `Text` 里（`runSpan` @Builder；`verticalAlign: CENTER`），加载中/失败不画（不占文本字符，摘录切片不受影响）。加载走 `loadInlineImage`（key=`块key#run下标`），`inlineSizes` 存原始像素、`brokenInline` 记失败；完成后 `touchInlineBlock` 克隆替换块对象触发重画，ForEach key 带 `inlineStateSig`（0/1/3）。
+   - 块级图不再一律 `width('100%')`：`blockImageWidth()` 按 百分比 > 显式宽/高(vp/em) > 原始像素（宽高都 ≤280 的小图按原始尺寸，其余 100%），并用 `contentWidthVp()` 裁到正文宽度；`Column.alignItems` 按 `align` 左/中/右（`.dibian` 这类右对齐插图）。`setImageState` 多记 `imgNatW`。
+4. **已知待真机确认**：`Text` 含 `ImageSpan` 时 `onTextSelectionChange` 的 start/end 是否把 ImageSpan 算作 1 个字符（若算，带图标标题上长按摘录的下标会偏 1，需要在 `onTextSelected` 里做 display→text 映射）；`ImageSpan` 在标题里的对齐与行高观感。
+
+### B. 3.39 列的三处缺口（用户说「继续吧，按你想的来」后补齐）
+1. `BookImport.bookFileExists(book)`（`fileIo.accessSync`）；`ReaderPage.aboutToAppear` 在 `handlerFor` 之前先判断，文件不在时给专门文案：「这本书的正文文件已经不在这台设备上了（卸载重装或清除数据会删掉导入的电子书）。请到书架重新导入这本书。」，不再误报「文件损坏或格式不支持」。
+2. `ReaderView` 加载书架时算 `missingIds`，卡片状态文字显示「正文已丢失 · 可重新导入」（已合上的拼在后面）并用朱砂色；卡片支持长按菜单（`LongPressGesture + bindPopup`，同 TodoView 写法）只有「移出书架」→ `showAlertDialog` 确认 → `BookRepo.removeBook` + `fileIo.unlinkSync` 删沙箱副本 → `bumpRevision` 刷新。明确告知「手机里的原始电子书文件不受影响」。
+3. `SettingsView` 数据提示文案补上：「电子书正文文件不包含在备份里，换机或重装后需要重新导入电子书，阅读进度、摘录和语录会恢复。」
+
+**验证**：`hvigorw assembleHap` BUILD SUCCESSFUL。Node 转译 `BookHtml.ets` 用真实章节核对（《被讨厌的勇气》part0012 标题块含 `runImg ../images/00011.jpeg` 高 14vp、正文缩进 2em/段距 0.5em；part0010 插图 `220vp` 右对齐；《长安的荔枝》part0002 标题 2em、段首缩进 2em、段距 1.34em/1em；合成样例 `<br>` 换行在单块内、独立图与 50% 宽图、行内 20×20 图标正确）。
+**真机验证（2026-12-29 下午，解锁后）**：
+- 排版：`《被讨厌的勇气》` 上下模式——章标题前蓝色菱形小图标为 14vp 行内显示、标题居中不铺满；段落首行缩进、段距、`青年：/哲人：` 加粗、跨章衔接正常；`◆` 图标在夜间底色上因原图白底呈浅色方块（原图如此，非渲染问题）。自建测试 EPUB（把空 nav 的 `toc.ncx`/`nav.xhtml` + svg 封面 + `<br>` + `<em>/<i>/<u>/<del>` + 40% 插图 + `blockquote`）导入后：svg `<image>` 封面正确显示为居中大图；行内斜体/下划线/删除线生效；`<br>` 在段内换行；40% 插图居中；引用块缩进斜体。
+- 带图标标题长按 →「摘录这一段」→ 原文为完整标题文字、不带图标字符、不偏移（当前实现取整段 `b.text`，不依赖 `onTextSelectionChange` 下标，无 ImageSpan 计数问题）。
+- 正文丢失：书架卡片显示「正文已丢失 · 可重新导入」；点开显示新的「正文文件已经不在这台设备上了」提示；长按卡片「移出书架」→ 确认框 → Toast「已移出书架：《毛泽东选集》」、书架 4→3 本。
+- 测试 EPUB 的目录：Reader Kit 对空 nav 仍兜底给出一条 `preface`（第 1 页），**无目录空态在真机上触达不到**（代码兜底保留）；目录页只有 1 条时正常。
+- 读完提示卡：测试书滚到最后一章（percent=1）→ 书架顶部出现「读完了 / 去合上 ›」、卡片「已读完 · 待合上」→ 点「去合上 ›」进收尾页 → 写读后感「存成手记」→ Toast 已出现（见下修复）→「合上这本书」退回书架、卡片变「已合上 · 12.29」。
+- 已合上的书再进收尾页：文案「已于 2026.12.29 合上」、主按钮「回书架」。
+
+**真机验证中发现并当场修掉的两处（`pages/BookClosePage.ets`，已重编译装机复验）**：
+1. 读后感点「存成手记」后清空 TextArea 会再触发一次 `onChange` 把 `hint` 冲成空串，页内提示不出现（数据已存成功）。修法：`saveReflection` 成功后再补 `this.toast(this.hint)`，Toast 可见。
+2. 已合上的书在收尾页点「回书架」原来只 `this.back()` 弹回阅读页（与按钮文案不符）。修法：`finishedAt !== null` 分支改调 `Bus.returnToHome()`，实测回到书架页。
+
+**遗留说明**：验证中用《被讨厌的勇气》走了合上流程（现为「已合上 · 12.29」、进度 100%），阅读目的与测试手记已清空/删除，测试 EPUB 已移出书架；该状态无法在界面撤销，若要回到 16% 需用 14:01 备份覆盖恢复（该备份不含 14:19 才导入的《被讨厌的勇气》，恢复后要重新导入）。《毛泽东选集》在验证「移出书架」时被移出（其正文此前已丢失，重导 EPUB 即可回来）。
+
+**未验**：目录页无目录空态（Reader Kit 对空 nav 兜底给 preface，真机触发不到，代码兜底保留）；字号/行距在上下模式里的即时切换、图片多时的内存占用未做专项验证。
+
+**提交**：2026-12-29 统一提交推送（本批含 3.36–3.40 全部改动）。
+
+---
+
+## 3.41 本批复盘：阅读增强从实现到真机验收的经验（2026-12-29）
+
+1. **先摸清平台能力边界，再定自绘范围**。Reader Kit 没有滚动模式，一旦自绘就得把「还原原书排版」当正式需求：样式主要在外链 CSS 里（不是章内 `<style>`），`<br>`、`margin`、`text-indent`、图片声明尺寸都要按浏览器的顺序解析（外链 CSS → 章内 `<style>` → 内联 style → 标签属性）。以后任何「还原外部格式」的功能，先把一份真实文件的样式来源列全，别只覆盖最容易看到的那一种。
+2. **自建测试文件比翻真实书快**。可控 EPUB（空目录 + svg 封面 + `<br>` + 行内样式 + 40% 插图 + 引用块）一次覆盖全部排版点，还能测真实书碰不到的边界；测试文件放 `.workbuddy/tmp/`（已忽略），验收完移出书架并删文件。
+3. **平台兜底会吃掉空态**。Reader Kit 对空 nav 自动补一条 `preface`，所以「无目录空态」永远触发不到——别在这上面反复耗时间，保留代码兜底并记下来（3.40 已记），免得下轮再试一遍。
+4. **改数据库是固定清单，不是靠运气**：`DB_VERSION`/DDL → `Models` → `Repo` → `BackupSchema` → CSV 规格 / `TIME_COLS` → `DataExport` / `DataImport`；每加一列一表都拿旧备份做一次覆盖恢复。v8→v9 连续升级数据不丢，靠的就是逐项对表。
+5. **按钮文案就是契约，验收按文案验去向**。「回书架」原来只 `back()` 弹回阅读页，「存成手记」成功后页内 hint 被 TextArea 清空触发的 `onChange` 冲掉——两处都是「逻辑没报错但用户看得见的行为不对」。清空输入框后再写提示，要么写在不被冲掉的字段，要么补 Toast。
+6. **真机测试要留回滚手段**。测之前先导出备份、测完「覆盖」恢复；涉及不可逆状态（合上书、`percent=1`）一律用测试书走，别拿真实在读的书当试验品——《被讨厌的勇气》最后停在 100% / 已合上，就是反例（界面无法撤销，只能备份覆盖加重导）。
+7. **真机自动化要点**：输入文字用 `uitest uiInput inputText` 比 `textin` 稳；长按走 `ui.sh` 的 `longpress`；锁屏时只能装机不能验收，先把能离线做的（编译、Node 解析核对）做完，解锁后一轮把验点带齐（详见 3.25 / 3.40）。

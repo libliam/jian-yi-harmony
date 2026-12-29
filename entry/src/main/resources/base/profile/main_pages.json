@@ -5,6 +5,8 @@
     "pages/SubPage",
     "pages/GrowthPage",
     "pages/ReaderPage",
+    "pages/BookCatalogPage",
+    "pages/BookClosePage",
     "pages/LockPage",
     "pages/SettingsPage"
   ]

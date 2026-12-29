@@ -85,6 +85,18 @@ export async function importLocalBook(context: common.UIAbilityContext): Promise
   }
 }
 
+/** 正文文件是否还在沙箱里：卸载重装 / 清除数据会删掉它，而备份 JSON 里不带电子书正文 */
+export function bookFileExists(book: BookRow): boolean {
+  if (book.filePath === null || book.filePath.length === 0) {
+    return false;
+  }
+  try {
+    return fileIo.accessSync(book.filePath);
+  } catch (err) {
+    return false;
+  }
+}
+
 /** 获取某本书的解析器（阅读页用）；路径取不到返回 null */
 export async function handlerFor(book: BookRow): Promise<bookParser.BookParserHandler | null> {
   if (book.filePath === null || book.filePath.length === 0) {

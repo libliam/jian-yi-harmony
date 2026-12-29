@@ -12,8 +12,10 @@
  *    表现为「一进去字特别大、一屏只有六七个字」。视口给真实像素后比例是 1，fontSize 与 vp 等效。
  * 2. flipMode 的取值是字符串 '0'（仿真）/ '1'（横滑），写 'horizontal' 之类的词是不生效的。
  *
- * 「上下滑动」不在 Reader Kit 的能力里（官方只有仿真 / 横滑两种），所以由本页自带的
- * 滚动阅读视图实现：按章取 spine 内容 → 去 HTML 标签 → 按段落拆成 List 项。
+ * 「上下滑动」不在 Reader Kit 的公开能力里（官方只有仿真 / 横滑两种），所以由本页自带的
+ * 滚动阅读视图实现：按章取 spine 内容 → common/BookHtml.ets 解析成「块 + 样式段」
+ * （标题 / 段落 / 引用 / 列表 / 分隔线 / 插图，保留加粗、斜体、缩进、对齐等常见格式）
+ * → 段落级 List 渲染。纯文本读数偏差大、图片丢失的老做法已废弃。
  *
  * 为什么按段落而不是按章切 List：摘录要能「跳回原文那一段」。
  * 章级 List 只能滚到章首，用户还得自己找；段落级可以直接滚到那一段并高亮。
@@ -21,19 +23,28 @@
  * 长按选中文字也只在自绘的段落 Text 上能做（原生分页组件不暴露选中内容），
  * 选中后弹「摘录」→ 原文 + 感悟存一条，语录页的「摘录」分段统一管理。
  *
- * 交互：顶部只留返回 + 书名；点正文**中间三分之一高度**弹出设置面板（目录 / 字号 / 行距 / 翻页 / 底色）。
+ * 交互：顶部只留返回 + 书名；点正文**中间三分之一高度**弹出设置面板（目录 / 阅读目的 / 字号 / 行距 / 翻页 / 底色）。
  * 设置落 Preferences，退出重进保持（common/ReaderPrefs.ets）。
+ * 目录在独立页面 pages/BookCatalogPage（可标重点、看页码、跳章），设置面板第一行进入。
+ * 每本书的阅读目的存 book.purpose：进书时先弹出目的卡提醒一次，设置面板里随时可改。
  */
 
 import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
+import { image } from '@kit.ImageKit';
 import { ReadPageComponent, readerCore } from '@kit.ReaderKit';
 import { bookParser } from '@kit.ReaderKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { C, S, SERIF } from '../common/Theme';
-import { attachUiContext, bumpRevision, clearExcerptJump, EXCERPT_JUMP_KEY, guardLock } from '../common/Bus';
-import { handlerFor } from '../common/BookImport';
-import { getBook, updateProgress } from '../db/BookRepo';
+import {
+  attachUiContext, bumpRevision, clearExcerptJump, EXCERPT_JUMP_KEY, guardLock,
+  openBookClose, openBookCatalog, CATALOG_JUMP_SPINE_KEY, CATALOG_JUMP_DOM_KEY
+} from '../common/Bus';
+import { handlerFor, bookFileExists } from '../common/BookImport';
+import { parseChapterHtml, resolveImagePaths, RichBlock, TextRun } from '../common/BookHtml';
+import { CatalogEntry, catalogFromHandler, setCatalogSession } from '../common/BookCatalog';
+import { getBook, setBookPurpose, updateProgress } from '../db/BookRepo';
 import { BookRow } from '../db/Models';
 import { addExcerpt } from '../db/ExcerptRepo';
 import {
@@ -68,17 +79,15 @@ interface FontRowItem {
   canPlus: boolean;
 }
 
+interface ImgSize {
+  /** 原始像素宽 / 高 */
+  w: number;
+  h: number;
+}
+
 interface LineRowItem {
   line: number;
   night: boolean;
-}
-
-/** 目录条目：章名 + 层级 + 对应书脊下标；spineIndex < 0 表示定位不到，点了不跳 */
-interface CatalogEntry {
-  name: string;
-  level: number;
-  spineIndex: number;
-  domPos: string;
 }
 
 /**
@@ -93,10 +102,34 @@ interface ParaBlock {
   chapter: number;
   /** 章内段落序号；-1 表示占位 */
   paraIndex: number;
+  /** 纯文本（与 runs 拼接一致），摘录按它切选中原文 */
   text: string;
   loaded: boolean;
   /** 是不是本章第一段：段前多留一点空，视觉上当小节分隔 */
   chapterStart: boolean;
+  /** 富文本：段落 / 标题 / 引用 / 列表项 / 分隔线 / 图片 */
+  kind: string;
+  runs: TextRun[];
+  heading: number;
+  align: string;
+  /** 首行缩进（em） */
+  indent: number;
+  /** 段落基础字号倍数（标题 / CSS font-size） */
+  size: number;
+  imageSrc: string;
+  /** 图片状态：0 非图片 / 1 加载中 / 2 就绪 / 3 失败 */
+  imgState: number;
+  /** 图片宽高比，Image 占位用 */
+  aspect: number;
+  /** 图片的原始像素宽度（判断小图标 / 装饰图用） */
+  imgNatW: number;
+  /** 图片声明的宽高（来自 HTML width/height 属性或 CSS） */
+  imgWidth: number;
+  imgWidthUnit: string;
+  imgHeight: number;
+  imgHeightUnit: string;
+  /** 与前一块折叠后的段前间距（em，按基础字号折算） */
+  spaceBefore: number;
 }
 
 /** 供列表页设置要打开的书 */
@@ -104,42 +137,16 @@ export function setReaderBook(id: string): void {
   AppStorage.setOrCreate<string>(READER_BOOK_KEY, id);
 }
 
-/**
- * EPUB 章节是 XHTML，滚动阅读只要文字：
- * 去脚本 / 样式，块级标签换行，其余标签剥掉，最后还原常见实体。
- */
-function htmlToText(html: string): string {
-  let s: string = html;
-  s = s.replace(/<(script|style)[\s\S]*?<\/\1>/gi, '');
-  s = s.replace(/<br\s*\/?>/gi, '\n');
-  s = s.replace(/<\/(p|div|h[1-6]|li|tr|section|blockquote)>/gi, '\n');
-  s = s.replace(/<[^>]+>/g, '');
-  s = s.replace(/&nbsp;/gi, ' ');
-  s = s.replace(/&lt;/gi, '<');
-  s = s.replace(/&gt;/gi, '>');
-  s = s.replace(/&quot;/gi, '"');
-  s = s.replace(/&#39;/gi, '\'');
-  s = s.replace(/&amp;/gi, '&');
-  s = s.replace(/[ \t]+\n/g, '\n');
-  s = s.replace(/\n{3,}/g, '\n\n');
-  return s.trim();
-}
-
-/**
- * 章节正文按段落切开。
- * htmlToText 已经把 </p> / </div> / <h1-6> 换成了换行，所以一个换行就是一段。
- * 段落边界稳定的好处：摘录锚点记「第几段」，改字号行距后仍指向同一段。
- */
-function splitParagraphs(text: string): string[] {
-  const parts: string[] = text.split('\n');
-  const out: string[] = [];
-  for (let i = 0; i < parts.length; i++) {
-    const line: string = parts[i].trim();
-    if (line.length > 0) {
-      out.push(line);
-    }
-  }
-  return out;
+/** 占位 / 兜底块：富文本字段给默认值 */
+function plainBlock(key: string, chapter: number, paraIndex: number, text: string,
+  loaded: boolean, chapterStart: boolean): ParaBlock {
+  const b: ParaBlock = {
+    key: key, chapter: chapter, paraIndex: paraIndex, text: text, loaded: loaded,
+    chapterStart: chapterStart, kind: 'p', runs: [], heading: 0, align: 'justify',
+    indent: 0, size: 1, imageSrc: '', imgState: 0, aspect: 0, imgNatW: 0,
+    imgWidth: 0, imgWidthUnit: '', imgHeight: 0, imgHeightUnit: '', spaceBefore: 0
+  };
+  return b;
 }
 
 @Entry
@@ -156,7 +163,15 @@ struct ReaderPage {
   /** 页边距：原生分页把正文上下让给页眉页脚，裁剪量见 ReaderPrefs 说明 */
   @State pageInset: number = INSET_MEDIUM;
   @State settingShown: boolean = false;
-  @State catalogShown: boolean = false;
+  /** 本书阅读目的（book.purpose），空表示还没写 */
+  @State purpose: string = '';
+  /** 进书时的目的提醒卡：每次新打开这本书弹一次，改完 / 关闭后本次不再出现 */
+  @State purposeIntroShown: boolean = false;
+  /** 阅读目的编辑弹层 */
+  @State purposeShown: boolean = false;
+  @State purposeDraft: string = '';
+  @State purposeBusy: boolean = false;
+  /** 目录：构建一次供设置面板显示节数，并作为目录页的快照来源 */
   @State catalog: CatalogEntry[] = [];
   /** 排版视口（真实像素），由正文区的实际尺寸换算，比例才能是 1 */
   @State viewW: number = 0;
@@ -182,6 +197,12 @@ struct ReaderPage {
   @State highlightKey: string = '';
   private scrollScroller: Scroller = new Scroller();
   private loadingChapters: Set<number> = new Set();
+  /** 滚动阅读里已解码的插图，key 是段落块 key（行内图是「块key#第几段」）；退出 / 重建列表时释放 */
+  private images: Map<string, image.PixelMap> = new Map();
+  private imageLoading: Set<string> = new Set();
+  /** 行内图片的原始尺寸与加载失败标记（不放进 @State，靠替换 blocks 触发重画） */
+  private inlineSizes: Map<string, ImgSize> = new Map();
+  private brokenInline: Set<string> = new Set();
 
   // ---------- 摘录 ----------
   @State excerptShown: boolean = false;
@@ -275,6 +296,12 @@ struct ReaderPage {
       }
       this.title = this.book.title;
       this.author = this.book.author ?? '佚名';
+      const savedPurpose: string | null = (this.book as BookRow).purpose;
+      this.purpose = savedPurpose !== null ? savedPurpose : '';
+      // 每次新打开一本书，先想起为什么读它；从摘录跳回原文时不拦（直奔那一段）
+      if (this.purpose.length > 0 && jumpChapter < 0) {
+        this.purposeIntroShown = true;
+      }
       // 回原文只能精确到段，而「精确滚到某一段」只有自绘的滚动阅读做得到，
       // 所以这一次临时用上下滑动打开；不改持久化设置，退出后仍是你自己的翻页方式。
       if (jumpChapter >= 0) {
@@ -288,6 +315,11 @@ struct ReaderPage {
       // 示例书 / 无正文文件的记录：给明确提示，不让阅读器抛异常
       if (this.book.filePath === null || this.book.filePath.length === 0) {
         this.loadError = '这本书没有正文文件。请导入本地电子书后阅读。';
+        return;
+      }
+      // 正文是导入时复制到应用沙箱的；卸载重装 / 清除数据会删掉它，备份 JSON 也不含正文
+      if (!bookFileExists(this.book)) {
+        this.loadError = '这本书的正文文件已经不在这台设备上了（卸载重装或清除数据会删掉导入的电子书）。请到书架重新导入这本书。';
         return;
       }
       this.handler = await handlerFor(this.book);
@@ -309,10 +341,40 @@ struct ReaderPage {
   onPageShow(): void {
     attachUiContext(this.getUIContext());
     guardLock();
+    // 从目录页点某一条回来：消费跳转信号，跳到那一章（之后清掉，避免下次误跳）
+    const jumpSpine: number = AppStorage.get<number>(CATALOG_JUMP_SPINE_KEY) ?? -1;
+    if (jumpSpine >= 0 && this.ready) {
+      const jumpDom: string = AppStorage.get<string>(CATALOG_JUMP_DOM_KEY) ?? '';
+      AppStorage.setOrCreate<number>(CATALOG_JUMP_SPINE_KEY, -1);
+      AppStorage.setOrCreate<string>(CATALOG_JUMP_DOM_KEY, '');
+      this.jumpToChapter(jumpSpine, jumpDom);
+    }
+  }
+
+  /** 系统返回键：先关弹层，没弹层才让系统 pop 回上一页 */
+  onBackPress(): boolean {
+    if (this.excerptShown) {
+      this.excerptShown = false;
+      return true;
+    }
+    if (this.purposeShown) {
+      this.purposeShown = false;
+      return true;
+    }
+    if (this.purposeIntroShown) {
+      this.purposeIntroShown = false;
+      return true;
+    }
+    if (this.settingShown) {
+      this.settingShown = false;
+      return true;
+    }
+    return false;
   }
 
   /** 退出阅读页必须释放 Reader Kit 占用的书资源，否则二次进入会黑屏 */
   aboutToDisappear(): void {
+    this.releaseImages();
     // 滚动模式的进度只在 onScrollIndex 里节流写，退出前补一次；
     // 但如果用户压根没动过（还停在进页面那一章），就别写 —— 否则会把别的模式留下的进度改小
     if (this.book !== null && this.isScrollMode() && this.spineTotal > 0
@@ -482,97 +544,48 @@ struct ReaderPage {
 
   // ---------- 目录 ----------
 
-  /** 解析目录并把每项映射到书脊下标；映射失败（href 写法怪异）就留 -1，点了不跳 */
+  /** 目录解析统一走 common/BookCatalog（与独立目录页共用同一套映射规则） */
   private buildCatalog(): void {
     if (this.handler === null) {
       return;
     }
-    const entries: CatalogEntry[] = [];
-    try {
-      const items: bookParser.CatalogItem[] = this.handler.getCatalogList();
-      const spines: bookParser.SpineItem[] = this.handler.getSpineList();
-      for (let i = 0; i < items.length; i++) {
-        const item: bookParser.CatalogItem = items[i];
-        const href: string = item.href ?? '';
-        const resource: string = item.resourceFile ?? '';
-        let domPos: string = '';
-        if (href.length > 0) {
-          try {
-            domPos = this.handler.getDomPosByCatalogHref(href);
-          } catch (e) {
-            domPos = '';
-          }
-        }
-        const entry: CatalogEntry = {
-          name: item.catalogName.length > 0 ? item.catalogName : `第 ${i + 1} 节`,
-          level: item.catalogLevel ?? 0,
-          spineIndex: this.spineIndexFor(resource, href, spines),
-          domPos: domPos
-        };
-        entries.push(entry);
-      }
-    } catch (e) {
-      // 目录解析失败不影响正文阅读，只是目录为空
-    }
-    this.catalog = entries;
+    this.catalog = catalogFromHandler(this.handler);
   }
 
-  /** 目录 href 与 spine.href 匹配：先精确、再去掉 ./ ../ 前缀、最后比文件名 */
-  private spineIndexFor(resource: string, href: string, spines: bookParser.SpineItem[]): number {
-    const target: string = resource.length > 0 ? resource : href;
-    if (target.length === 0 || spines.length === 0) {
-      return -1;
-    }
-    for (let i = 0; i < spines.length; i++) {
-      if (spines[i].href === target) {
-        return spines[i].index;
-      }
-    }
-    const norm: string = this.normalizeHref(target);
-    for (let i = 0; i < spines.length; i++) {
-      if (this.normalizeHref(spines[i].href) === norm) {
-        return spines[i].index;
-      }
-    }
-    const base: string = norm.substring(norm.lastIndexOf('/') + 1);
-    if (base.length > 0) {
-      for (let i = 0; i < spines.length; i++) {
-        if (this.normalizeHref(spines[i].href).endsWith(base)) {
-          return spines[i].index;
-        }
-      }
-    }
-    return -1;
-  }
-
-  private normalizeHref(href: string): string {
-    const hash: number = href.indexOf('#');
-    let s: string = hash >= 0 ? href.substring(0, hash) : href;
-    while (s.startsWith('../') || s.startsWith('./')) {
-      s = s.startsWith('../') ? s.substring(3) : s.substring(2);
-    }
-    return s;
-  }
-
-  private jumpTo(entry: CatalogEntry): void {
-    if (entry.spineIndex < 0) {
+  /** 打开独立目录页：把当前目录与位置放进 session，目录页不用再开解析器 */
+  private openCatalog(): void {
+    if (this.book === null) {
       return;
     }
-    this.catalogShown = false;
-    // 目录是从设置面板里点开的，跳完两层面板一起收起，直接回到正文
+    const book: BookRow = this.book as BookRow;
+    const total: number = book.totalPages > 0 ? book.totalPages : this.spineTotal;
+    setCatalogSession({
+      bookId: book.id,
+      entries: this.catalog,
+      currentChapter: this.currentChapter,
+      totalPages: total
+    });
     this.settingShown = false;
-    this.currentChapter = entry.spineIndex;
+    openBookCatalog(book.id, this.currentChapter);
+  }
+
+  /** 目录页点条目回来后的跳章（分页走 startPlay，滚动走段落列表定位） */
+  private jumpToChapter(spineIndex: number, domPos: string): void {
+    if (spineIndex < 0) {
+      return;
+    }
+    this.currentChapter = spineIndex;
     if (this.isScrollMode()) {
-      if (entry.spineIndex < this.startChapter) {
+      if (spineIndex < this.startChapter) {
         // 目标章在列表上方（没铺出来），只能重建列表从那一章开始
         this.prepareScroll(-1, -1);
-        this.saveScrollProgress(entry.spineIndex);
+        this.saveScrollProgress(spineIndex);
         return;
       }
       // 先滚到该章的占位处（位置对），再让它在原地展开成段落，比等解析完再跳更跟手
-      this.loadChapter(entry.spineIndex);
-      this.scrollToBlock(entry.spineIndex, 0);
-      this.saveScrollProgress(entry.spineIndex);
+      this.loadChapter(spineIndex);
+      this.scrollToBlock(spineIndex, 0);
+      this.saveScrollProgress(spineIndex);
       return;
     }
     if (!this.started) {
@@ -580,11 +593,46 @@ struct ReaderPage {
     }
     try {
       // startPlay 可用于跳转到指定位置；失败就停在当前页，不打断阅读
-      this.controller.startPlay(entry.spineIndex, entry.domPos).catch(() => {
+      this.controller.startPlay(spineIndex, domPos).catch(() => {
       });
     } catch (e) {
       hilog.warn(0x0000, TAG, 'startPlay for catalog jump failed');
     }
+  }
+
+  // ---------- 阅读目的 ----------
+
+  /** 打开编辑弹层：关掉其它面板，避免目的弹层和设置卡叠在一起 */
+  private openPurposeEdit(): void {
+    this.purposeDraft = this.purpose;
+    this.settingShown = false;
+    this.purposeIntroShown = false;
+    this.purposeShown = true;
+  }
+
+  /** 保存阅读目的（留空 = 清空）；存到 book.purpose，不阻断任何阅读操作 */
+  private async savePurpose(): Promise<void> {
+    if (this.purposeBusy || this.book === null) {
+      return;
+    }
+    this.purposeBusy = true;
+    const text: string = this.purposeDraft.trim();
+    try {
+      await setBookPurpose((this.book as BookRow).id, text.length > 0 ? text : null);
+      this.purpose = text;
+      this.purposeShown = false;
+      bumpRevision();
+      this.getUIContext().getPromptAction().showToast({
+        message: text.length > 0 ? '已记下阅读目的' : '已清空阅读目的',
+        duration: 1600
+      });
+    } catch (e) {
+      this.getUIContext().getPromptAction().showToast({
+        message: '保存失败，请重试',
+        duration: 1600
+      });
+    }
+    this.purposeBusy = false;
   }
 
   // ---------- 上下滚动阅读（段落级） ----------
@@ -602,6 +650,7 @@ struct ReaderPage {
   private leaveScrollMode(): void {
     this.scrollReady = false;
     this.blocks = [];
+    this.releaseImages();
     this.highlightKey = '';
     if (this.started) {
       try {
@@ -663,25 +712,12 @@ struct ReaderPage {
      */
     const shells: ParaBlock[] = [];
     if (start > 0) {
-      shells.push({
-        key: HEAD_KEY,
-        chapter: -1,
-        paraIndex: -1,
-        text: '',
-        loaded: false,
-        chapterStart: false
-      });
+      shells.push(plainBlock(HEAD_KEY, -1, -1, '', false, false));
     }
     for (let i = start; i < total; i++) {
-      shells.push({
-        key: `c${i}-load`,
-        chapter: i,
-        paraIndex: -1,
-        text: '',
-        loaded: false,
-        chapterStart: i > start
-      });
+      shells.push(plainBlock(`c${i}-load`, i, -1, '', false, i > start));
     }
+    this.releaseImages();
     this.blocks = shells;
     this.loadingChapters.clear();
     // 先让列表就位（每章显示自己的占位），再异步填正文，避免整页只有一个加载圈
@@ -725,29 +761,333 @@ struct ReaderPage {
     this.loadingChapters.add(index);
     try {
       const html: string = await (this.handler as bookParser.BookParserHandler).getSpineItemContent(index);
-      const paras: string[] = splitParagraphs(htmlToText(html));
+      // 外链样式表里通常写着段落缩进 / 段间距 / 标题字号 / 图片宽高，得一起读进来才像原书
+      const extraCss: string = this.collectLinkedCss(index, html);
+      const rich: RichBlock[] = parseChapterHtml(html, extraCss);
       const fresh: ParaBlock[] = [];
-      if (paras.length === 0) {
-        fresh.push({
-          key: `c${index}-0`, chapter: index, paraIndex: 0,
-          text: '（本章没有可显示的文字）', loaded: true, chapterStart: index > 0
-        });
-      } else {
-        for (let j = 0; j < paras.length; j++) {
-          fresh.push({
-            key: `c${index}-${j}`, chapter: index, paraIndex: j,
-            text: paras[j], loaded: true, chapterStart: j === 0 && index > 0
-          });
+      let textIdx: number = 0;
+      for (let j = 0; j < rich.length; j++) {
+        const rb: RichBlock = rich[j];
+        const isText: boolean = rb.kind !== 'image' && rb.kind !== 'hr';
+        // 只有文字块占段落序号：旧版 htmlToText 本来就跳过图片 / 分隔线，
+        // 这样升级前存的摘录锚点（chapter + paraIndex）仍指向原来那一段
+        const paraIdx: number = isText ? textIdx : -1;
+        if (isText) {
+          textIdx++;
+        }
+        const blk: ParaBlock = {
+          key: isText ? `c${index}-${paraIdx}` : `c${index}-x${j}`,
+          chapter: index,
+          paraIndex: paraIdx,
+          text: rb.text,
+          loaded: true,
+          chapterStart: j === 0 && index > 0,
+          kind: rb.kind,
+          runs: rb.runs,
+          heading: rb.heading,
+          align: rb.align,
+          indent: rb.indent,
+          size: rb.size,
+          imageSrc: rb.imageSrc,
+          imgState: rb.kind === 'image' ? 1 : 0,
+          aspect: 0,
+          imgNatW: 0,
+          imgWidth: rb.imgWidth,
+          imgWidthUnit: rb.imgWidthUnit,
+          imgHeight: rb.imgHeight,
+          imgHeightUnit: rb.imgHeightUnit,
+          spaceBefore: rb.spaceBefore
+        };
+        fresh.push(blk);
+      }
+      if (fresh.length === 0) {
+        fresh.push(plainBlock(`c${index}-0`, index, 0, '（本章没有可显示的文字）', true, index > 0));
+      }
+      if (this.shellIndex(index) >= 0) {
+        this.replaceShell(index, fresh);
+        for (let j = 0; j < fresh.length; j++) {
+          const blk: ParaBlock = fresh[j];
+          if (blk.kind === 'image') {
+            this.loadChapterImage(blk.key, index, blk.imageSrc);
+          }
+          // 段落里的行内图片（标题前的小图标等）
+          for (let r = 0; r < blk.runs.length; r++) {
+            const src: string | undefined = blk.runs[r].imageSrc;
+            if (src !== undefined && src.length > 0) {
+              this.loadInlineImage(`${blk.key}#${r}`, index, src);
+            }
+          }
         }
       }
-      this.replaceShell(index, fresh);
     } catch (e) {
-      this.replaceShell(index, [{
-        key: `c${index}-0`, chapter: index, paraIndex: 0,
-        text: '（本章内容读取失败）', loaded: true, chapterStart: index > 0
-      }]);
+      this.replaceShell(index, [
+        plainBlock(`c${index}-0`, index, 0, '（本章内容读取失败）', true, index > 0)
+      ]);
     } finally {
       this.loadingChapters.delete(index);
+    }
+  }
+
+  /** 本章对应的书脊 href（拼资源相对路径用） */
+  private spineHrefFor(chapter: number): string {
+    if (this.handler === null) {
+      return '';
+    }
+    try {
+      const spines: bookParser.SpineItem[] = (this.handler as bookParser.BookParserHandler).getSpineList();
+      for (let i = 0; i < spines.length; i++) {
+        if (spines[i].index === chapter) {
+          return spines[i].href;
+        }
+      }
+    } catch (e) {
+      // 取不到就当空，候选路径里还有按文件名兜底的
+    }
+    return '';
+  }
+
+  /** 从 EPUB 里取一个资源（图 / CSS），按候选路径逐个试，取不到返回 null */
+  private readResource(chapter: number, path: string): ArrayBuffer | null {
+    if (this.handler === null) {
+      return null;
+    }
+    const handler: bookParser.BookParserHandler = this.handler as bookParser.BookParserHandler;
+    const candidates: string[] = resolveImagePaths(this.spineHrefFor(chapter), path);
+    for (let i = 0; i < candidates.length; i++) {
+      try {
+        const buf: ArrayBuffer = handler.getResourceContent(chapter, candidates[i]);
+        if (buf !== undefined && buf !== null && buf.byteLength > 0) {
+          return buf;
+        }
+      } catch (e) {
+        // 路径不对就试下一个候选
+      }
+    }
+    return null;
+  }
+
+  /** 取本章 <link rel="stylesheet"> 指向的 CSS 文本（chapters 常把版式写在外部样式表里） */
+  private collectLinkedCss(chapter: number, html: string): string {
+    if (this.handler === null) {
+      return '';
+    }
+    let out: string = '';
+    const re: RegExp = /<link\b[^>]*>/gi;
+    let m: RegExpExecArray | null = re.exec(html);
+    while (m !== null) {
+      const tag: string = m[0];
+      if (/stylesheet/i.test(tag) || /\.css["']/i.test(tag)) {
+        const hm: RegExpExecArray | null = /href\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+        if (hm !== null) {
+          const href: string = hm[1] !== undefined ? hm[1] : (hm[2] !== undefined ? hm[2] : '');
+          if (href.length > 0) {
+            const buf: ArrayBuffer | null = this.readResource(chapter, href);
+            if (buf !== null) {
+              try {
+                const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+                out += decoder.decodeWithStream(new Uint8Array(buf)) + '\n';
+              } catch (e) {
+                // 单个 CSS 解码失败不影响其它样式
+              }
+            }
+          }
+        }
+      }
+      m = re.exec(html);
+    }
+    return out;
+  }
+
+  // ---------- 滚动阅读的插图 ----------
+
+  /** 列表重建 / 退出页面时释放已解码的图，避免多章图片常驻内存 */
+  private releaseImages(): void {
+    this.imageLoading.clear();
+    this.images.forEach((pm: image.PixelMap) => {
+      pm.release().catch(() => {
+      });
+    });
+    this.images.clear();
+    this.inlineSizes.clear();
+    this.brokenInline.clear();
+  }
+
+  /** 复制一个段落块（只换引用不改原对象，@State 数组才会触发重画） */
+  private cloneBlock(b: ParaBlock): ParaBlock {
+    const nb: ParaBlock = {
+      key: b.key, chapter: b.chapter, paraIndex: b.paraIndex, text: b.text, loaded: b.loaded,
+      chapterStart: b.chapterStart, kind: b.kind, runs: b.runs, heading: b.heading,
+      align: b.align, indent: b.indent, size: b.size, imageSrc: b.imageSrc,
+      imgState: b.imgState, aspect: b.aspect, imgNatW: b.imgNatW,
+      imgWidth: b.imgWidth, imgWidthUnit: b.imgWidthUnit,
+      imgHeight: b.imgHeight, imgHeightUnit: b.imgHeightUnit,
+      spaceBefore: b.spaceBefore
+    };
+    return nb;
+  }
+
+  /**
+   * 从 EPUB 里取章节插图并解码成 PixelMap。
+   * 取不到就标记失败（显示一行小字），不影响正文阅读。
+   */
+  private loadChapterImage(key: string, chapter: number, src: string): void {
+    if (this.handler === null || this.imageLoading.has(key) || this.images.has(key)) {
+      return;
+    }
+    this.imageLoading.add(key);
+    const data: ArrayBuffer | null = this.readResource(chapter, src);
+    if (data === null) {
+      this.imageLoading.delete(key);
+      this.setImageState(key, 3, 0, 0);
+      return;
+    }
+    try {
+      const source: image.ImageSource = image.createImageSource(data);
+      source.createPixelMap().then((pm: image.PixelMap) => {
+        let exists: boolean = false;
+        for (let i = 0; i < this.blocks.length; i++) {
+          if (this.blocks[i].key === key && this.blocks[i].kind === 'image') {
+            exists = true;
+            break;
+          }
+        }
+        this.imageLoading.delete(key);
+        if (!exists) {
+          pm.release().catch(() => {
+          });
+          return;
+        }
+        let aspect: number = 0;
+        let natW: number = 0;
+        try {
+          const info: image.ImageInfo = pm.getImageInfoSync();
+          natW = info.size.width;
+          if (info.size.height > 0) {
+            aspect = info.size.width / info.size.height;
+          }
+        } catch (e) {
+          aspect = 0;
+        }
+        this.images.set(key, pm);
+        this.setImageState(key, 2, aspect, natW);
+      }).catch(() => {
+        this.imageLoading.delete(key);
+        this.setImageState(key, 3, 0, 0);
+      });
+    } catch (e) {
+      this.imageLoading.delete(key);
+      this.setImageState(key, 3, 0, 0);
+    }
+  }
+
+  /**
+   * 段落里的行内图片（标题前的小图标等）：解码后放进 images，按 key「块key#run下标」取用。
+   * 不放进 Paragraph 的 imgState，而是替换该块对象触发 Text 重画。
+   */
+  private loadInlineImage(key: string, chapter: number, src: string): void {
+    if (this.handler === null || this.imageLoading.has(key) || this.images.has(key)
+      || this.brokenInline.has(key)) {
+      return;
+    }
+    const sharp: number = key.lastIndexOf('#');
+    const blockKey: string = sharp > 0 ? key.substring(0, sharp) : key;
+    this.imageLoading.add(key);
+    const data: ArrayBuffer | null = this.readResource(chapter, src);
+    if (data === null) {
+      this.imageLoading.delete(key);
+      this.brokenInline.add(key);
+      this.touchInlineBlock(blockKey);
+      return;
+    }
+    try {
+      const source: image.ImageSource = image.createImageSource(data);
+      source.createPixelMap().then((pm: image.PixelMap) => {
+        let exists: boolean = false;
+        for (let i = 0; i < this.blocks.length; i++) {
+          if (this.blocks[i].key === blockKey && this.blockHasInlineImage(this.blocks[i])) {
+            exists = true;
+            break;
+          }
+        }
+        this.imageLoading.delete(key);
+        if (!exists) {
+          pm.release().catch(() => {
+          });
+          return;
+        }
+        let natW: number = 0;
+        let natH: number = 0;
+        try {
+          const info: image.ImageInfo = pm.getImageInfoSync();
+          natW = info.size.width;
+          natH = info.size.height;
+        } catch (e) {
+          natW = 0;
+          natH = 0;
+        }
+        this.images.set(key, pm);
+        const size: ImgSize = { w: natW, h: natH };
+        this.inlineSizes.set(key, size);
+        this.touchInlineBlock(blockKey);
+      }).catch(() => {
+        this.imageLoading.delete(key);
+        this.brokenInline.add(key);
+        this.touchInlineBlock(blockKey);
+      });
+    } catch (e) {
+      this.imageLoading.delete(key);
+      this.brokenInline.add(key);
+      this.touchInlineBlock(blockKey);
+    }
+  }
+
+  private blockHasInlineImage(b: ParaBlock): boolean {
+    for (let i = 0; i < b.runs.length; i++) {
+      const s: string | undefined = b.runs[i].imageSrc;
+      if (s !== undefined && s.length > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 行内图片的加载状态签名：0 加载中 / 1 就绪 / 3 失败，拼进 ForEach key 触发重画 */
+  private inlineStateSig(b: ParaBlock): string {
+    let sig: string = '';
+    for (let i = 0; i < b.runs.length; i++) {
+      const s: string | undefined = b.runs[i].imageSrc;
+      if (s === undefined || s.length === 0) {
+        continue;
+      }
+      const k: string = `${b.key}#${i}`;
+      sig += this.images.has(k) ? '1' : (this.brokenInline.has(k) ? '3' : '0');
+    }
+    return sig;
+  }
+
+  /** 行内图片加载完后替换所在块对象，让这段 Text 重建 */
+  private touchInlineBlock(blockKey: string): void {
+    for (let i = 0; i < this.blocks.length; i++) {
+      if (this.blocks[i].key === blockKey) {
+        const nb: ParaBlock = this.cloneBlock(this.blocks[i]);
+        this.blocks = this.blocks.slice(0, i).concat([nb], this.blocks.slice(i + 1));
+        return;
+      }
+    }
+  }
+
+  /** 更新图片块状态并替换该块对象，ForEach key 里带状态才会只重画这一块 */
+  private setImageState(key: string, state: number, aspect: number, natW: number): void {
+    for (let i = 0; i < this.blocks.length; i++) {
+      const b: ParaBlock = this.blocks[i];
+      if (b.key === key && b.kind === 'image') {
+        const nb: ParaBlock = this.cloneBlock(b);
+        nb.imgState = state;
+        nb.aspect = aspect > 0 ? aspect : b.aspect;
+        nb.imgNatW = natW > 0 ? natW : b.imgNatW;
+        this.blocks = this.blocks.slice(0, i).concat([nb], this.blocks.slice(i + 1));
+        return;
+      }
     }
   }
 
@@ -917,6 +1257,15 @@ struct ReaderPage {
     this.pageInset = inset;
     this.applySetting();
     this.persist();
+  }
+
+  /** 设置面板里的「合上书」：收起面板，压入收尾页；没收尾就返回时进度仍按当前阅读位置 */
+  private openCloseBook(): void {
+    if (this.book === null) {
+      return;
+    }
+    this.settingShown = false;
+    openBookClose((this.book as BookRow).id);
   }
 
   private flipPage(next: boolean): void {
@@ -1272,16 +1621,29 @@ struct ReaderPage {
         this.settingPanel()
       }
 
-      if (this.catalogShown) {
+      // 读前提醒：每次新打开这本书、且设过阅读目的时弹一次，点「开始读」收起
+      if (this.purposeIntroShown) {
         Column()
           .width('100%')
           .height('100%')
           .backgroundColor(this.nightMode ? '#55111010' : '#331B1917')
           .onClick(() => {
-            this.catalogShown = false;
+            this.purposeIntroShown = false;
           })
 
-        this.catalogPanel()
+        this.purposeIntroPanel()
+      }
+
+      if (this.purposeShown) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(this.nightMode ? '#66111010' : '#441B1917')
+          .onClick(() => {
+            this.purposeShown = false;
+          })
+
+        this.purposePanel()
       }
 
       // 摘录面板压在最上层：它可能在设置面板开着时长按正文触发
@@ -1329,6 +1691,171 @@ struct ReaderPage {
     .padding({ left: 8, right: 8 })
   }
 
+  /** 正文默认字色：引用段略淡一档，其余用正文墨色 */
+  private paragraphColor(b: ParaBlock): string {
+    if (b.kind === 'quote') {
+      return this.nightMode ? '#CFC8B8' : C.ink2;
+    }
+    return this.nightMode ? '#D8D2C4' : C.ink;
+  }
+
+  private paragraphAlign(b: ParaBlock): TextAlign {
+    if (b.align === 'center') {
+      return TextAlign.Center;
+    }
+    if (b.align === 'right') {
+      return TextAlign.End;
+    }
+    if (b.align === 'left') {
+      return TextAlign.Start;
+    }
+    return TextAlign.JUSTIFY;
+  }
+
+  /** 块级图片按原文对齐（居中 / 左 / 右） */
+  private imageAlign(b: ParaBlock): HorizontalAlign {
+    if (b.align === 'left' || b.align === 'start') {
+      return HorizontalAlign.Start;
+    }
+    if (b.align === 'right' || b.align === 'end') {
+      return HorizontalAlign.End;
+    }
+    return HorizontalAlign.Center;
+  }
+
+  /** CSS 长度换算成 vp；pct / 未指定返回 0（由调用方决定兜底） */
+  private lenToVpNum(value: number, unit: string, fontBase: number): number {
+    if (value <= 0) {
+      return 0;
+    }
+    if (unit === 'vp') {
+      return value;
+    }
+    if (unit === 'em') {
+      return value * fontBase;
+    }
+    return 0;
+  }
+
+  /** 正文区可用宽度（vp）；还没量到尺寸时给一个大数，不做无谓裁剪 */
+  private contentWidthVp(): number {
+    if (this.viewW > 0) {
+      try {
+        return Math.max(120, this.getUIContext().px2vp(this.viewW) - 44);
+      } catch (e) {
+        return 100000;
+      }
+    }
+    return 100000;
+  }
+
+  /**
+   * 块级插图的显示宽度。
+   * - CSS/属性写了百分比就按百分比；
+   * - 写了固定宽高就按声明值（受正文宽度约束）；
+   * - 都没写：原始像素很小（≤280 的装饰图 / 小图标）按原始尺寸，其余铺满正文宽度。
+   */
+  private blockImageWidth(b: ParaBlock): string | number {
+    if (b.imgWidthUnit === 'pct' && b.imgWidth > 0) {
+      return `${Math.max(5, Math.min(100, b.imgWidth))}%`;
+    }
+    const base: number = this.fontSize * b.size;
+    let w: number = 0;
+    if (b.imgWidth > 0) {
+      w = this.lenToVpNum(b.imgWidth, b.imgWidthUnit, base);
+    } else if (b.imgHeight > 0) {
+      const h: number = this.lenToVpNum(b.imgHeight, b.imgHeightUnit, base);
+      if (h > 0 && b.aspect > 0) {
+        w = h * b.aspect;
+      }
+    }
+    if (w <= 0) {
+      const natW: number = b.imgNatW;
+      const natH: number = natW > 0 && b.aspect > 0 ? natW / b.aspect : 0;
+      if (natW > 0 && natW <= 280 && natH > 0 && natH <= 280) {
+        w = natW;
+      } else {
+        return '100%';
+      }
+    }
+    const maxW: number = this.contentWidthVp();
+    if (w > maxW) {
+      w = maxW;
+    }
+    return Math.max(8, Math.round(w * 10) / 10);
+  }
+
+  private inlineImageKey(b: ParaBlock, idx: number): string {
+    return `${b.key}#${idx}`;
+  }
+
+  private inlineImageW(b: ParaBlock, r: TextRun, idx: number): number {
+    const key: string = this.inlineImageKey(b, idx);
+    const sz: ImgSize | undefined = this.inlineSizes.get(key);
+    const aspect: number = sz !== undefined && sz.h > 0 ? sz.w / sz.h : 1;
+    const base: number = this.fontSize * b.size;
+    const wDecl: number = this.lenToVpNum(r.imgWidth !== undefined ? r.imgWidth : 0,
+      r.imgWidthUnit !== undefined ? r.imgWidthUnit : '', base);
+    const hDecl: number = this.lenToVpNum(r.imgHeight !== undefined ? r.imgHeight : 0,
+      r.imgHeightUnit !== undefined ? r.imgHeightUnit : '', base);
+    let w: number = 0;
+    if (wDecl > 0) {
+      w = wDecl;
+    } else if (hDecl > 0) {
+      w = hDecl * aspect;
+    } else if (sz !== undefined && sz.w > 0) {
+      w = sz.w;
+    } else {
+      w = Math.round(base * 0.9);
+    }
+    const maxW: number = this.contentWidthVp();
+    if (w > maxW) {
+      w = maxW;
+    }
+    return Math.max(4, Math.round(w * 10) / 10);
+  }
+
+  private inlineImageH(b: ParaBlock, r: TextRun, idx: number): number {
+    const key: string = this.inlineImageKey(b, idx);
+    const sz: ImgSize | undefined = this.inlineSizes.get(key);
+    const aspect: number = sz !== undefined && sz.h > 0 ? sz.w / sz.h : 1;
+    const base: number = this.fontSize * b.size;
+    const hDecl: number = this.lenToVpNum(r.imgHeight !== undefined ? r.imgHeight : 0,
+      r.imgHeightUnit !== undefined ? r.imgHeightUnit : '', base);
+    if (hDecl > 0) {
+      return Math.max(4, Math.round(hDecl * 10) / 10);
+    }
+    return Math.max(4, Math.round((this.inlineImageW(b, r, idx) / (aspect > 0 ? aspect : 1)) * 10) / 10);
+  }
+
+  /**
+   * 富文本里的一段：普通文字渲染 Span；行内图片（标题前的小图标等）渲染 ImageSpan。
+   * 行内图未加载完 / 加载失败时什么都不画（不占字符下标，摘录切片不受影响）。
+   */
+  @Builder
+  runSpan(b: ParaBlock, r: TextRun, idx: number) {
+    if (r.imageSrc !== undefined && r.imageSrc.length > 0) {
+      if (this.images.get(this.inlineImageKey(b, idx)) !== undefined) {
+        ImageSpan(this.images.get(this.inlineImageKey(b, idx)) as image.PixelMap)
+          .width(this.inlineImageW(b, r, idx))
+          .height(this.inlineImageH(b, r, idx))
+          .verticalAlign(ImageSpanAlignment.CENTER)
+          .objectFit(ImageFit.Contain)
+      }
+    } else {
+      Span(r.text)
+        .fontWeight(r.bold ? FontWeight.Bold : FontWeight.Normal)
+        .fontStyle(r.italic ? FontStyle.Italic : FontStyle.Normal)
+        .fontSize(Math.max(10, this.fontSize * b.size * r.size))
+        .fontColor(this.paragraphColor(b))
+        .decoration({
+          type: r.strike ? TextDecorationType.LineThrough
+            : (r.underline ? TextDecorationType.Underline : TextDecorationType.None),
+          color: this.paragraphColor(b)
+        })
+    }
+  }
+
   /** 上下滚动阅读：段落级 List，滚到附近才取正文；字号 / 行距 / 底色与分页模式一致 */
   @Builder
   scrollReader() {
@@ -1338,12 +1865,13 @@ struct ReaderPage {
           ListItem() {
             this.paragraphBlock(b)
           }
-        // key 里带上高亮标记：高亮切换时只有目标那一段重画，
+        // key 里带上高亮标记 / 图片与行内图状态：只有变化的那一块重画，
         // 其它段落 key 不变、不重建，滚动位置也就不会丢（AGENTS 3.10 的同源问题）
-        }, (b: ParaBlock) => `${b.key}${b.key === this.highlightKey ? '|hl' : ''}`)
+        }, (b: ParaBlock) => `${b.key}${b.key === this.highlightKey ? '|hl' : ''}${b.kind === 'image' ? '|i' + b.imgState : ''}${this.blockHasInlineImage(b) ? '|v' + this.inlineStateSig(b) : ''}`)
       }
       .width('100%')
       .height('100%')
+      .padding({ bottom: 24 })
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
       .cachedCount(8)
@@ -1374,30 +1902,40 @@ struct ReaderPage {
           .textAlign(TextAlign.Center)
           .width('100%')
       } else if (b.loaded) {
-        // controller 是为了能主动收起选择菜单（见 dismissSelection）
-        Text(b.text, { controller: this.textCtrlFor(b.key) })
-          .fontSize(this.fontSize)
-          .fontFamily(SERIF)
-          .lineHeight(this.fontSize * this.lineHeight)
-          .fontColor(this.nightMode ? '#D8D2C4' : C.ink)
-          .width('100%')
-          .textAlign(TextAlign.JUSTIFY)
-          // 可长按选中 —— 整个应用里只有这里能拿到「选中了哪几个字」，
-          // 原生分页组件不暴露选中内容，所以摘录入口只能放在滚动阅读里。
-          .copyOption(CopyOptions.LocalDevice)
-          .selectedBackgroundColor(this.nightMode ? '#4A4034' : '#E8DCC0')
-          .onTextSelectionChange((start: number, end: number) => {
-            this.onTextSelected(b, start, end);
-          })
-          .bindSelectionMenu(TextSpanType.TEXT, this.excerptMenu, TextResponseType.LONG_PRESS,
-            this.selectionMenuOptions())
-          // 点正文叫设置。onClick 在设了 copyOption 的 Text 上不触发，只能走 onTouch 自己判断。
-          .onTouch((event: TouchEvent) => this.onBodyTouch(event))
-          .backgroundColor(b.key === this.highlightKey
-            ? (this.nightMode ? '#3A3226' : '#F5EBD3')
-            : Color.Transparent)
-          .borderRadius(4)
-          .padding({ left: 4, right: 4 })
+        if (b.kind === 'hr') {
+          Divider()
+            .strokeWidth(1)
+            .color(this.nightMode ? '#3A362E' : C.rule)
+            .opacity(0.7)
+        } else if (b.kind === 'image') {
+          if (b.imgState === 2) {
+            // 不再一律铺满屏宽：按 HTML/CSS 声明的宽高显示；小的装饰图保持小尺寸（居中）
+            Image(this.images.get(b.key) as image.PixelMap)
+              .width(this.blockImageWidth(b))
+              .aspectRatio(b.aspect > 0 ? b.aspect : 1.6)
+              .objectFit(ImageFit.Contain)
+              .borderRadius(4)
+          } else if (b.imgState === 3) {
+            Text('（图片未能加载）')
+              .fontSize(11)
+              .fontColor(this.nightMode ? C.darkSub : C.ink3)
+              .width('100%')
+              .textAlign(TextAlign.Center)
+              .padding({ top: 10, bottom: 10 })
+          } else {
+            Row() {
+              LoadingProgress()
+                .width(16)
+                .height(16)
+                .color(this.nightMode ? C.darkSub : C.ink3)
+            }
+            .width('100%')
+            .height(44)
+            .justifyContent(FlexAlign.Center)
+          }
+        } else {
+          this.richParagraph(b)
+        }
       } else {
         Row() {
           LoadingProgress()
@@ -1411,15 +1949,58 @@ struct ReaderPage {
       }
     }
     .width('100%')
+    .alignItems(b.kind === 'image' ? this.imageAlign(b) : HorizontalAlign.Center)
     .padding({
-      left: 20,
+      left: b.kind === 'quote' ? 26 : 20,
       right: 20,
-      // 章首多留一点空，视觉上分开上一章
-      top: b.chapterStart ? 26 : 0,
-      bottom: this.fontSize * 0.6
+      // 章首多留一点空分开上一章；其余按解析出的段前间距（CSS margin 折叠后的值）
+      top: b.chapterStart ? 26 : this.fontSize * b.spaceBefore,
+      bottom: 0
+    })
+    .border({
+      width: { left: b.kind === 'quote' ? 2 : 0 },
+      color: this.nightMode ? '#3A362E' : C.rule
     })
     // 段落间隙（padding）落在 Column 上，也要能点出设置，不然正文里点空白没反应
     .onClick(() => this.tapBody())
+  }
+
+  /**
+   * 富文本段落：整段一个 Text，里面按样式切 Span。
+   * 这样长按选中、onTextSelectionChange 给的 start/end 仍然按整段文本下标算，
+   * 摘录切片与旧版完全一致（b.text 与所有 Span 文本拼接逐字对应）。
+   */
+  @Builder
+  richParagraph(b: ParaBlock) {
+    // controller 是为了能主动收起选择菜单（见 dismissSelection）
+    Text('', { controller: this.textCtrlFor(b.key) }) {
+      ForEach(b.runs, (r: TextRun, idx: number) => {
+        this.runSpan(b, r, idx)
+      }, (r: TextRun, idx: number) => `${b.key}-r${idx}`)
+    }
+    .fontSize(this.fontSize * b.size)
+    .fontFamily(SERIF)
+    .lineHeight(this.fontSize * b.size * this.lineHeight)
+    .fontColor(this.paragraphColor(b))
+    .width('100%')
+    .textAlign(this.paragraphAlign(b))
+    .textIndent(b.indent > 0 ? this.fontSize * b.size * b.indent : 0)
+    // 可长按选中 —— 整个应用里只有这里能拿到「选中了哪几个字」，
+    // 原生分页组件不暴露选中内容，所以摘录入口只能放在滚动阅读里。
+    .copyOption(CopyOptions.LocalDevice)
+    .selectedBackgroundColor(this.nightMode ? '#4A4034' : '#E8DCC0')
+    .onTextSelectionChange((start: number, end: number) => {
+      this.onTextSelected(b, start, end);
+    })
+    .bindSelectionMenu(TextSpanType.TEXT, this.excerptMenu, TextResponseType.LONG_PRESS,
+      this.selectionMenuOptions())
+    // 点正文叫设置。onClick 在设了 copyOption 的 Text 上不触发，只能走 onTouch 自己判断。
+    .onTouch((event: TouchEvent) => this.onBodyTouch(event))
+    .backgroundColor(b.key === this.highlightKey
+      ? (this.nightMode ? '#3A3226' : '#F5EBD3')
+      : Color.Transparent)
+    .borderRadius(4)
+    .padding({ left: 4, right: 4 })
   }
 
   /** 长按选中文字后弹出的菜单：摘录 / 复制。不用系统默认菜单，是为了让「摘录」在第一位 */
@@ -1468,14 +2049,38 @@ struct ReaderPage {
         // 这一行整行都要能点：实测只点左侧「目录」两个字才有反应，
         // 手指落在右边「26 节 ›」时会落空，所以给这半个 Row 也挂上同一个动作
         .onClick(() => {
-          this.catalogShown = true;
+          this.openCatalog();
         })
       }
       .width('100%')
       .height(44)
       .alignItems(VerticalAlign.Center)
       .onClick(() => {
-        this.catalogShown = true;
+        this.openCatalog();
+      })
+
+      // 阅读目的：设过就显示摘要，没设给入口；每次进书还会先弹一次提醒卡
+      Row() {
+        Text('阅读目的')
+          .fontSize(12)
+          .fontColor(this.nightMode ? C.darkSub : C.ink2)
+        Text(this.purpose.length > 0 ? `${this.purpose.replace(/\s+/g, ' ')}` : '还没写')
+          .fontSize(11)
+          .fontColor(this.nightMode ? C.darkSub : C.ink3)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .textAlign(TextAlign.End)
+          .layoutWeight(1)
+          .margin({ left: 16, right: 6 })
+        Text('›')
+          .fontSize(15)
+          .fontColor(this.nightMode ? C.darkSub : C.ink3)
+      }
+      .width('100%')
+      .height(44)
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.openPurposeEdit();
       })
 
       this.fontRow({
@@ -1547,6 +2152,23 @@ struct ReaderPage {
       .width('100%')
       .height(44)
       .alignItems(VerticalAlign.Center)
+
+      // 读完了：进收尾页回看摘录、收语录、写读后感，最后在那页点「合上」
+      Row() {
+        Text('读完了')
+          .fontSize(12)
+          .fontColor(this.nightMode ? C.darkSub : C.ink2)
+        Blank()
+        Text('合上书 ›')
+          .fontSize(12)
+          .fontColor(C.cinnabar)
+      }
+      .width('100%')
+      .height(48)
+      .alignItems(VerticalAlign.Center)
+      .border({ width: { top: 1 }, color: this.nightMode ? '#3A362E' : C.ruleSoft })
+      .margin({ top: 4 })
+      .onClick(() => this.openCloseBook())
     }
     .width('88%')
     .padding({ left: 18, right: 18, top: 8, bottom: 8 })
@@ -1560,12 +2182,75 @@ struct ReaderPage {
     })
   }
 
-  /** 目录抽屉：从底部升起，占 68% 高；子章节按 catalogLevel 缩进，当前章高亮 */
+  /** 读前目的卡：每次新打开这本书弹一次，先想起为什么读它，再点「开始读」进正文 */
   @Builder
-  catalogPanel() {
+  purposeIntroPanel() {
+    Column() {
+      Text('读前 · 阅读目的')
+        .fontSize(10)
+        .letterSpacing(2)
+        .fontColor(C.cinnabar)
+        .width('100%')
+      Text(`《${this.title}》`)
+        .fontFamily(SERIF)
+        .fontSize(16)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.nightMode ? C.darkText : C.ink)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+        .margin({ top: 8 })
+      Scroll() {
+        Text(this.purpose)
+          .fontFamily(SERIF)
+          .fontSize(14.5)
+          .lineHeight(28)
+          .fontColor(this.nightMode ? '#D8D2C4' : C.ink2)
+          .width('100%')
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: 200 })
+      .margin({ top: 14 })
+      .scrollBar(BarState.Off)
+
+      Row() {
+        Text('修改')
+          .fontSize(12)
+          .fontColor(this.nightMode ? C.darkSub : C.ink3)
+          .padding({ top: 10, bottom: 10, right: 16 })
+          .onClick(() => this.openPurposeEdit())
+        Blank()
+        Button('开始读')
+          .fontSize(12.5)
+          .fontColor(this.nightMode ? '#1C1B19' : C.paper)
+          .backgroundColor(this.nightMode ? C.darkText : C.ink)
+          .borderRadius(S.pill)
+          .padding({ left: 26, right: 26, top: 12, bottom: 12 })
+          .onClick(() => {
+            this.purposeIntroShown = false;
+          })
+      }
+      .width('100%')
+      .margin({ top: 16 })
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('88%')
+    .padding({ left: 20, right: 20, top: 20, bottom: 16 })
+    .borderRadius(S.cardRadius)
+    .backgroundColor(this.nightMode ? '#26241F' : C.paper)
+    .border({ width: 1, color: this.nightMode ? '#3A362E' : C.rule })
+    .shadow({ radius: 20, color: '#221B1917', offsetX: 0, offsetY: 8 })
+    .margin({ bottom: 28 })
+    .onClick(() => {
+    })
+  }
+
+  /** 阅读目的编辑弹层：多行输入，留空保存即清空 */
+  @Builder
+  purposePanel() {
     Column() {
       Row() {
-        Text('目录')
+        Text('阅读目的')
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.nightMode ? C.darkText : C.ink)
@@ -1576,62 +2261,55 @@ struct ReaderPage {
           .width(40)
           .textAlign(TextAlign.End)
           .onClick(() => {
-            this.catalogShown = false;
+            this.purposeShown = false;
           })
       }
       .width('100%')
-      .height(48)
-      .padding({ left: 22, right: 22 })
+      .height(44)
 
-      if (this.catalog.length === 0) {
-        Column() {
-          Text('这本书没有可用目录。')
-            .fontSize(12)
-            .fontColor(this.nightMode ? C.darkSub : C.ink3)
-        }
+      Text(`每次翻开《${this.title}》前，先想起为什么读它。`)
+        .fontSize(11.5)
+        .lineHeight(20)
+        .fontColor(this.nightMode ? C.darkSub : C.ink3)
         .width('100%')
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-      } else {
-        List() {
-          ForEach(this.catalog, (item: CatalogEntry) => {
-            ListItem() {
-              Row() {
-                Text(item.name)
-                  .fontSize(12.5)
-                  .fontColor(this.catalogColor(item))
-                  .fontWeight(item.spineIndex === this.currentChapter ? FontWeight.Medium : FontWeight.Normal)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-              .width('100%')
-              .height(44)
-              .padding({ left: 22 + item.level * 14, right: 22 })
-              .alignItems(VerticalAlign.Center)
-              .onClick(() => this.jumpTo(item))
-            }
-          }, (item: CatalogEntry) => `${item.spineIndex}-${item.level}-${item.name}`)
-        }
+
+      TextArea({ placeholder: '比如：想弄明白作者是怎样一步步论证的……', text: this.purposeDraft })
         .width('100%')
-        .layoutWeight(1)
-        .scrollBar(BarState.Off)
-      }
+        .height(118)
+        .fontSize(13)
+        .fontColor(this.nightMode ? C.darkText : C.ink)
+        .placeholderColor(this.nightMode ? C.darkSub : C.ink3)
+        .backgroundColor(this.nightMode ? '#1E1C18' : C.paper2)
+        .borderRadius(S.smallRadius)
+        .padding(12)
+        .margin({ top: 12 })
+        .onChange((value: string) => {
+          this.purposeDraft = value;
+        })
+
+      Button(this.purposeDraft.trim().length > 0 ? '保存' : '清空阅读目的')
+        .width('100%')
+        .fontSize(12.5)
+        .fontColor(this.nightMode ? '#1C1B19' : C.paper)
+        .backgroundColor(this.nightMode ? C.darkText : C.ink)
+        .borderRadius(S.smallRadius)
+        .padding({ top: 13, bottom: 13 })
+        .margin({ top: 12 })
+        .enabled(this.purposeDraft.trim().length > 0 || this.purpose.length > 0)
+        .opacity(this.purposeDraft.trim().length > 0 || this.purpose.length > 0 ? 1 : 0.4)
+        .onClick(() => {
+          this.savePurpose();
+        })
     }
-    .width('100%')
-    .height('68%')
-    .borderRadius({ topLeft: 20, topRight: 20 })
+    .width('88%')
+    .padding({ left: 18, right: 18, top: 10, bottom: 16 })
+    .borderRadius(S.cardRadius)
     .backgroundColor(this.nightMode ? '#26241F' : C.paper)
-    .padding({ bottom: 10 })
-  }
-
-  private catalogColor(item: CatalogEntry): string {
-    if (item.spineIndex >= 0 && item.spineIndex === this.currentChapter) {
-      return C.cinnabar;
-    }
-    if (item.spineIndex < 0) {
-      return this.nightMode ? C.darkSub : C.paper3;
-    }
-    return this.nightMode ? C.darkText : C.ink;
+    .border({ width: 1, color: this.nightMode ? '#3A362E' : C.rule })
+    .shadow({ radius: 20, color: '#221B1917', offsetX: 0, offsetY: 8 })
+    .margin({ bottom: 28 })
+    .onClick(() => {
+    })
   }
 
   /**

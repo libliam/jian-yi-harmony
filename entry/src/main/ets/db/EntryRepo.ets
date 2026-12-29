@@ -97,6 +97,18 @@ export async function searchEntries(keyword: string): Promise<EntryRow[]> {
   return collect(rs);
 }
 
+/**
+ * 合上书收尾用：从某本书升格出来的语录。
+ * 摘录表没有「已升格」标记，收尾页按 content 是否以原文开头 + source 相同判断是否已收下。
+ */
+export async function listQuotesBySource(source: string): Promise<EntryRow[]> {
+  const rs: relationalStore.ResultSet = await db().querySql(
+    `SELECT * FROM entry WHERE deleted_at IS NULL AND type = 'quote' AND source = ? ORDER BY created_at DESC`,
+    [source]
+  );
+  return collect(rs);
+}
+
 /** 语录详情页按 id 取一条 */
 export async function getEntry(id: string): Promise<EntryRow | null> {
   const rs: relationalStore.ResultSet = await db().querySql(

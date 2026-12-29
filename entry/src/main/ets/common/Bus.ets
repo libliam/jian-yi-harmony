@@ -34,6 +34,17 @@ export const QUOTE_EXCERPT_KEY: string = 'uiQuoteExcerpt';
  * 三个短值一条字符串最省事，阅读页读完即清。
  */
 export const EXCERPT_JUMP_KEY: string = 'uiExcerptJump';
+/** 合上书收尾页要打开哪本书；由 openBookClose 写入后压页 */
+export const CLOSE_BOOK_KEY: string = 'uiCloseBookId';
+/** 目录页要打开哪本书、当时读到哪一章（高亮用） */
+export const CATALOG_BOOK_KEY: string = 'uiCatalogBook';
+export const CATALOG_CURRENT_KEY: string = 'uiCatalogCurrent';
+/**
+ * 目录页点某一条后跳回正文：写 spineIndex + domPos，再 back 回阅读页；
+ * 阅读页 onPageShow 读到后消费并清成 -1 / ''。
+ */
+export const CATALOG_JUMP_SPINE_KEY: string = 'uiCatalogJumpSpine';
+export const CATALOG_JUMP_DOM_KEY: string = 'uiCatalogJumpDom';
 
 /**
  * 页面栈入口。
@@ -79,6 +90,11 @@ export function ensureUiState(): void {
   AppStorage.setOrCreate<string>(QUOTE_KEY, '');
   AppStorage.setOrCreate<string>(PLAN_DATE_KEY, '');
   AppStorage.setOrCreate<string>(EXCERPT_JUMP_KEY, '');
+  AppStorage.setOrCreate<string>(CLOSE_BOOK_KEY, '');
+  AppStorage.setOrCreate<string>(CATALOG_BOOK_KEY, '');
+  AppStorage.setOrCreate<number>(CATALOG_CURRENT_KEY, 0);
+  AppStorage.setOrCreate<number>(CATALOG_JUMP_SPINE_KEY, -1);
+  AppStorage.setOrCreate<string>(CATALOG_JUMP_DOM_KEY, '');
   AppStorage.setOrCreate<string>(THINK_VIEW_KEY, 'open');
   AppStorage.setOrCreate<boolean>(QUOTE_EXCERPT_KEY, false);
 }
@@ -204,6 +220,28 @@ export function closeSub(): void {
 /** 电子书阅读页：bookId 由调用方 setReaderBook 写入后跳转 */
 export function openReaderPage(): void {
   pushPage('pages/ReaderPage');
+}
+
+/** 合上书收尾页：回看摘录、升格语录、写读后感、合上 */
+export function openBookClose(bookId: string): void {
+  AppStorage.setOrCreate<string>(CLOSE_BOOK_KEY, bookId);
+  pushPage('pages/BookClosePage');
+}
+
+/** 独立目录页：从阅读页设置面板进入，返回键自然退回阅读页 */
+export function openBookCatalog(bookId: string, currentChapter: number): void {
+  AppStorage.setOrCreate<string>(CATALOG_BOOK_KEY, bookId);
+  AppStorage.setOrCreate<number>(CATALOG_CURRENT_KEY, currentChapter);
+  // 进目录页前清掉上一次的跳转信号，避免误跳
+  AppStorage.setOrCreate<number>(CATALOG_JUMP_SPINE_KEY, -1);
+  AppStorage.setOrCreate<string>(CATALOG_JUMP_DOM_KEY, '');
+  pushPage('pages/BookCatalogPage');
+}
+
+/** 目录页点条目：写跳转目标，调用方随后 back 回阅读页 */
+export function setCatalogJump(spineIndex: number, domPos: string): void {
+  AppStorage.setOrCreate<number>(CATALOG_JUMP_SPINE_KEY, spineIndex);
+  AppStorage.setOrCreate<string>(CATALOG_JUMP_DOM_KEY, domPos);
 }
 
 export function openQuote(id: string): void {

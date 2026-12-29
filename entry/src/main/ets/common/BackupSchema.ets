@@ -62,7 +62,14 @@ export const BACKUP_TABLES: TableDef[] = [
     label: '书籍',
     columns: [
       'id', 'title', 'author', 'file_path', 'format', 'cover_path', 'total_pages', 'last_chapter',
-      'last_offset', 'percent', 'added_at', 'created_at', 'updated_at', 'deleted_at'
+      'last_offset', 'percent', 'added_at', 'finished_at', 'purpose', 'created_at', 'updated_at', 'deleted_at'
+    ]
+  },
+  {
+    name: 'toc_mark',
+    label: '目录重点',
+    columns: [
+      'id', 'book_id', 'entry_key', 'spine_index', 'title', 'created_at', 'updated_at', 'deleted_at'
     ]
   },
   {

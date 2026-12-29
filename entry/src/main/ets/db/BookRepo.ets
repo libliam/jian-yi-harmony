@@ -9,7 +9,7 @@
 import { relationalStore } from '@kit.ArkData';
 import { db, newId } from './JianYiDb';
 import { BookRow } from './Models';
-import { str, strOrNull, num, real } from './RowUtil';
+import { str, strOrNull, num, real, numOrNull } from './RowUtil';
 
 const TABLE: string = 'book';
 
@@ -90,7 +90,8 @@ export async function searchBooks(keyword: string): Promise<BookRow[]> {
  */
 export async function currentReading(): Promise<BookRow | null> {
   const predicates = new relationalStore.RdbPredicates(TABLE);
-  predicates.isNull('deleted_at').greaterThan('percent', 0).lessThan('percent', 1);
+  predicates.isNull('deleted_at').isNull('finished_at')
+    .greaterThan('percent', 0).lessThan('percent', 1);
   predicates.orderByDesc('updated_at').limitAs(1);
 
   const rs: relationalStore.ResultSet = await db().query(predicates);
@@ -111,6 +112,42 @@ export async function updateProgress(
     'last_chapter': chapter,
     'last_offset': offset,
     'percent': percent,
+    'updated_at': now
+  };
+  const predicates = new relationalStore.RdbPredicates(TABLE);
+  predicates.equalTo('id', bookId);
+  await db().update(row, predicates);
+}
+
+/**
+ * 合上书：记下收尾时间并把进度补到 100%。
+ * 已经合过的不改时间（重复点「合上书」不刷新纪念日）。
+ */
+export async function finishBook(bookId: string): Promise<void> {
+  const existing: BookRow | null = await getBook(bookId);
+  if (existing === null || existing.finishedAt !== null) {
+    return;
+  }
+  const now: number = Date.now();
+  const row: relationalStore.ValuesBucket = {
+    'percent': 1,
+    'finished_at': now,
+    'updated_at': now
+  };
+  const predicates = new relationalStore.RdbPredicates(TABLE);
+  predicates.equalTo('id', bookId);
+  await db().update(row, predicates);
+}
+
+/**
+ * 写阅读目的（每本书一段，传 null 或空串即清空）。
+ * 只动 purpose 与 updated_at；不改进度与书架排序语义之外的字段。
+ */
+export async function setBookPurpose(bookId: string, purpose: string | null): Promise<void> {
+  const now: number = Date.now();
+  const text: string | null = purpose !== null && purpose.trim().length > 0 ? purpose.trim() : null;
+  const row: relationalStore.ValuesBucket = {
+    'purpose': text,
     'updated_at': now
   };
   const predicates = new relationalStore.RdbPredicates(TABLE);
@@ -155,6 +192,8 @@ function mapBook(rs: relationalStore.ResultSet): BookRow {
     lastOffset: num(rs, 'last_offset'),
     percent: real(rs, 'percent'),
     addedAt: num(rs, 'added_at'),
+    finishedAt: numOrNull(rs, 'finished_at'),
+    purpose: strOrNull(rs, 'purpose'),
     createdAt: num(rs, 'created_at'),
     updatedAt: num(rs, 'updated_at'),
     deletedAt: null

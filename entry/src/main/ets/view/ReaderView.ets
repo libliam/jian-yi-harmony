@@ -6,23 +6,37 @@
  */
 
 import { common } from '@kit.AbilityKit';
+import { fileIo } from '@kit.CoreFileKit';
 import { BookRow } from '../db/Models';
-import { listBooks, currentReading } from '../db/BookRepo';
-import { bumpRevision } from '../common/Bus';
-import { openReaderPage } from '../common/Bus';
+import { listBooks, currentReading, removeBook } from '../db/BookRepo';
+import { bumpRevision, openBookClose, openReaderPage } from '../common/Bus';
 import { setReaderBook } from '../pages/ReaderPage';
-import { importLocalBook } from '../common/BookImport';
-import { C, S, SERIF } from '../common/Theme';
+import { importLocalBook, bookFileExists } from '../common/BookImport';
+import { C, S, SERIF, SANS } from '../common/Theme';
+import { formatShortDate } from '../common/DateUtil';
 import { PageHead } from './Parts';
 
 const COVERS: string[] = ['#3E5647', '#8C4A34', '#3C4657', '#B08A4A', '#5A5B6B'];
+
+interface PopupVisibleState {
+  isVisible: boolean;
+}
 
 @Component
 export struct ReaderView {
   @StorageLink('dbRevision') @Watch('onRev') revision: number = 0;
   @State books: BookRow[] = [];
   @State current: BookRow | null = null;
+  /** 读到末尾（percent=1）但还没合上收尾的第一本，顶部提示去合上 */
+  @State pendingBook: BookRow | null = null;
   @State hint: string = '';
+  /** 正文文件已不在沙箱的书（卸载 / 清数据丢掉副本，备份也不含正文） */
+  @State missingIds: string[] = [];
+  /** 书架卡片长按菜单 */
+  @State menuBook: BookRow | null = null;
+  @State bookMenuShown: boolean = false;
+  @State bookMenuX: number = 0;
+  @State bookMenuY: number = 0;
 
   async aboutToAppear(): Promise<void> {
     await this.load();
@@ -35,6 +49,89 @@ export struct ReaderView {
   private async load(): Promise<void> {
     this.books = await listBooks();
     this.current = await currentReading();
+    let pending: BookRow | null = null;
+    const miss: string[] = [];
+    for (const b of this.books) {
+      if (pending === null && b.finishedAt === null && b.percent >= 1) {
+        pending = b;
+      }
+      if (!bookFileExists(b)) {
+        miss.push(b.id);
+      }
+    }
+    this.pendingBook = pending;
+    this.missingIds = miss;
+  }
+
+  private isMissing(id: string): boolean {
+    return this.missingIds.indexOf(id) >= 0;
+  }
+
+  /** 长按书架卡片：目前只给「移出书架」，免得失效旧书一直占位 */
+  private confirmRemoveBook(item: BookRow): void {
+    this.getUIContext().showAlertDialog({
+      title: '移出书架？',
+      message: `《${item.title}》会从书架移除，它的阅读进度、阅读目的和目录标记也一并清掉。手机里的原始电子书文件不受影响。`,
+      autoCancel: true,
+      alignment: DialogAlignment.Bottom,
+      primaryButton: {
+        value: '再想想',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '移出',
+        fontColor: C.cinnabar,
+        action: () => {
+          this.doRemoveBook(item);
+        }
+      }
+    });
+  }
+
+  private async doRemoveBook(item: BookRow): Promise<void> {
+    try {
+      const filePath: string | null = await removeBook(item.id);
+      if (filePath !== null && filePath.length > 0) {
+        try {
+          fileIo.unlinkSync(filePath);
+        } catch (e) {
+          // 沙箱副本已经不在了（正文丢失的情况）就忽略
+        }
+      }
+      this.bookMenuShown = false;
+      this.hint = `已移出书架：《${item.title}》`;
+      bumpRevision();
+      await this.load();
+    } catch (e) {
+      this.hint = '移出失败，请重试。';
+    }
+  }
+
+  @Builder
+  bookRowMenu() {
+    Column() {
+      Row() {
+        Text('移出书架')
+          .fontSize(14)
+          .fontFamily(SANS)
+          .fontColor(C.cinnabar)
+      }
+      .width('100%')
+      .height(44)
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        const item: BookRow | null = this.menuBook;
+        if (item !== null) {
+          this.bookMenuShown = false;
+          this.confirmRemoveBook(item);
+        }
+      })
+    }
+    .width(132)
+    .backgroundColor(C.paper)
+    .borderRadius(S.smallRadius)
+    .border({ width: 1, color: C.ruleSoft })
   }
 
   private readingCount(): number {
@@ -52,10 +149,59 @@ export struct ReaderView {
   }
 
   private percentText(b: BookRow): string {
+    // 正文文件不在了（卸载 / 清数据会删掉沙箱副本，备份也不含正文）：直接说明，别让用户点进去报解析失败
+    if (this.isMissing(b.id)) {
+      return b.finishedAt !== null ? `已合上 · ${formatShortDate(b.finishedAt)} · 正文已丢失` : '正文已丢失 · 可重新导入';
+    }
+    if (b.finishedAt !== null) {
+      return `已合上 · ${formatShortDate(b.finishedAt)}`;
+    }
     if (b.percent <= 0) {
       return '未开始';
     }
+    if (b.percent >= 1) {
+      return '已读完 · 待合上';
+    }
     return `已读 ${Math.round(b.percent * 100)}%`;
+  }
+
+  /** 顶部「读完了，合上书」提示卡：只对读到末尾、还没收尾的那一本 */
+  @Builder
+  pendingCloseCard() {
+    if (this.pendingBook !== null) {
+      Row() {
+        Column() {
+          Text('读完了')
+            .fontSize(10)
+            .fontColor(C.cinnabar)
+            .letterSpacing(2)
+          Text(`《${(this.pendingBook as BookRow).title}》已读到末尾。回看摘录，收下值得的，合上这本书。`)
+            .fontSize(11.5)
+            .lineHeight(21)
+            .fontColor(C.ink2)
+            .margin({ top: 6 })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Text('去合上 ›')
+          .fontSize(11.5)
+          .fontColor(C.cinnabar)
+          .margin({ left: 12 })
+      }
+      .width('100%')
+      .padding(16)
+      .borderRadius(S.cardRadius)
+      .backgroundColor(C.paper2)
+      .border({ width: 1, color: C.ruleSoft })
+      .margin({ bottom: 22 })
+      .onClick(() => {
+        const b: BookRow | null = this.pendingBook;
+        if (b !== null) {
+          openBookClose(b.id);
+        }
+      })
+    }
   }
 
   private currentTitle(): string {
@@ -184,6 +330,7 @@ export struct ReaderView {
       Scroll() {
         Column() {
           this.readingCard()
+          this.pendingCloseCard()
 
           Row() {
             Text('我的书架')
@@ -250,7 +397,9 @@ export struct ReaderView {
                       .margin({ top: 5 })
                     Text(this.percentText(b))
                       .fontSize(9.5)
-                      .fontColor(C.sage)
+                      .fontColor(this.isMissing(b.id) ? C.cinnabar : C.sage)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .margin({ top: 7 })
                   }
                   .layoutWeight(1)
@@ -261,8 +410,33 @@ export struct ReaderView {
                 .margin({ bottom: 14 })
                 .alignItems(VerticalAlign.Top)
                 .onClick(() => this.openBook(b))
+                .gesture(LongPressGesture()
+                  .onAction((event: GestureEvent) => {
+                    this.menuBook = b;
+                    if (event.fingerList.length > 0) {
+                      this.bookMenuX = event.fingerList[0].localX;
+                      this.bookMenuY = event.fingerList[0].localY;
+                    }
+                    this.bookMenuShown = true;
+                  }))
+                .bindPopup(this.bookMenuShown && this.menuBook !== null && this.menuBook.id === b.id,
+                  {
+                    builder: this.bookRowMenu,
+                    placement: Placement.TopLeft,
+                    offset: { x: Math.min(this.bookMenuX, 220), y: this.bookMenuY },
+                    popupColor: C.paper,
+                    backgroundBlurStyle: BlurStyle.NONE,
+                    enableArrow: false,
+                    mask: false,
+                    autoCancel: true,
+                    onStateChange: (state: PopupVisibleState): void => {
+                      if (!state.isVisible) {
+                        this.bookMenuShown = false;
+                      }
+                    }
+                  })
               // key 带上进度：读完几页回到书架，进度条才会动（AGENTS.md 3.7）
-              }, (b: BookRow) => `${b.id}|${b.title}|${b.author}|${b.percent}|${b.lastChapter}`)
+              }, (b: BookRow) => `${b.id}|${b.title}|${b.author}|${b.percent}|${b.lastChapter}|${b.finishedAt}|${this.isMissing(b.id) ? 'm' : ''}`)
             }
             .width('100%')
           }

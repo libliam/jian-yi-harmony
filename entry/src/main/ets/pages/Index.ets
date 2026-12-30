@@ -23,6 +23,10 @@ import { takeNotifySheet, tabForNotifySheet, takeNotifyDaily } from '../common/N
 import { isLockEnabled, isLocked, lock, repairLegacyLock, repairStuckLock } from '../common/AppLock';
 import { openLock } from '../common/Bus';
 import { C, S, SERIF } from '../common/Theme';
+import {
+  shouldPromptRestore, markRestorePrompted, restoreFromAutoBackupZip, restoreFromPreservedZip,
+  tryRecoverPreservedUri, AutoBackupResult
+} from '../common/AutoBackup';
 import { TodayView } from '../view/TodayView';
 import { QuoteView } from '../view/QuoteView';
 import { TodoView } from '../view/TodoView';
@@ -148,8 +152,58 @@ struct Index {
       this.ready = true;
       // 冷启动点通知进来：数据就绪后再打开目标录入弹层
       this.consumeNotify();
+      // 卸载重装后的空库：只提示一次，引导选自动备份包恢复
+      this.maybePromptRestore(context).catch(() => {});
     } catch (err) {
       this.error = '数据库没能打开。请确认设备存储可用后重新进入。';
+    }
+  }
+
+  /** 重装后空库引导一次：先探测 API 24 保留的持久化授权，命中则免重选直接恢复 */
+  private async maybePromptRestore(context: common.Context): Promise<void> {
+    let recovered: boolean = false;
+    try {
+      recovered = await tryRecoverPreservedUri(context);
+    } catch (err) {
+      // 探测失败退回手动选文件
+    }
+    const show: boolean = await shouldPromptRestore(context);
+    if (!show) {
+      return;
+    }
+    try {
+      await markRestorePrompted(context);
+    } catch (err) {
+      // 标记失败不阻断引导
+    }
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '找回之前的记录？',
+        message: recovered
+          ? '发现之前开启自动备份时留下的备份文件，点「直接恢复」就能连同电子书一起找回，无需重新选择。'
+          : '简忆的数据只留在这台设备上。如果之前开过自动备份，选那份「简忆-自动备份.zip」就能连同电子书一起恢复。',
+        alignment: DialogAlignment.Bottom,
+        autoCancel: true,
+        primaryButton: { value: '先开始用', action: () => {} },
+        secondaryButton: {
+          value: recovered ? '直接恢复' : '选备份恢复',
+          action: () => {
+            const task: Promise<AutoBackupResult> = recovered
+              ? restoreFromPreservedZip(context as common.UIAbilityContext)
+              : restoreFromAutoBackupZip(context as common.UIAbilityContext);
+            task.then((res: AutoBackupResult) => {
+              this.getUIContext().getPromptAction().showToast({ message: res.message });
+              if (res.ok) {
+                bumpRevision();
+              }
+            }).catch(() => {
+              this.getUIContext().getPromptAction().showToast({ message: '恢复失败，请重试。' });
+            });
+          }
+        }
+      });
+    } catch (err) {
+      // 弹窗失败不阻断启动
     }
   }
 

@@ -241,21 +241,27 @@ export async function exportMonthlySummary(
  * 覆盖 BackupSchema 里的全部表（含阅读摘录、重复提醒），连同软删除标记一并保留，
  * 保证覆盖恢复能还原到导出那一刻的完整状态。
  */
+/** 组装全量备份 JSON 文本（手动导出与自动本地备份共用同一份表清单与格式） */
+export async function buildBackupJsonText(): Promise<string> {
+  const now: number = Date.now();
+  const payload: Record<string, Object> = {};
+  const meta: BackupMeta = {
+    app: '简忆',
+    schemaVersion: DB_VERSION,
+    exportedAt: formatDateTime(now),
+    exportedAtMs: now
+  };
+  payload['meta'] = meta;
+  for (const def of BACKUP_TABLES) {
+    payload[def.name] = await queryAll(def.name);
+  }
+  return JSON.stringify(payload);
+}
+
 export async function exportAllData(context: common.UIAbilityContext): Promise<ExportResult> {
   try {
-    const now: number = Date.now();
-    const payload: Record<string, Object> = {};
-    const meta: BackupMeta = {
-      app: '简忆',
-      schemaVersion: DB_VERSION,
-      exportedAt: formatDateTime(now),
-      exportedAtMs: now
-    };
-    payload['meta'] = meta;
-    for (const def of BACKUP_TABLES) {
-      payload[def.name] = await queryAll(def.name);
-    }
-    const result: ExportResult = await saveText(context, JSON.stringify(payload), `简忆-数据备份-${localStamp()}.json`, '.json');
+    const text: string = await buildBackupJsonText();
+    const result: ExportResult = await saveText(context, text, `简忆-数据备份-${localStamp()}.json`, '.json');
     if (result.ok) {
       await markBackupDone(context);
     }

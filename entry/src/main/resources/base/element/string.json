@@ -59,6 +59,10 @@
     {
       "name": "biometric_permission_reason",
       "value": "用于应用锁：用指纹或面容解锁，保护你的私人记录"
+    },
+    {
+      "name": "auto_backup_permission_reason",
+      "value": "用于记住你选择的备份文件位置，每周自动把简忆数据备份到该文件"
     }
   ]
 }

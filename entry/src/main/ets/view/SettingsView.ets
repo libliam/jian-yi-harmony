@@ -21,6 +21,10 @@ import {
   isReviewEnabled, enableReview, disableReview, getReviewTime, setReviewTime, ReviewTime
 } from '../common/Reminder';
 import { isLandscapeEnabled, setLandscapeEnabled, applyOrientation } from '../common/ScreenOrient';
+import {
+  readAutoBackupState, bindBackupFile, disableAutoBackup, enableAutoBackup,
+  runAutoBackup, restoreFromAutoBackupZip, AutoBackupState, AutoBackupResult
+} from '../common/AutoBackup';
 
 @Component
 export struct SettingsView {
@@ -34,6 +38,8 @@ export struct SettingsView {
   @State landscapeOn: boolean = true;
   @State backupText: string = '';
   @State backupStale: boolean = false;
+  @State autoBackupOn: boolean = false;
+  @State autoBackupText: string = '';
   @State hint: string = '';
   @State hintError: boolean = false;
   // PIN 设置弹层：开启应用锁时必须先设密码，已开启时可修改
@@ -59,6 +65,7 @@ export struct SettingsView {
       this.reviewMinute = t.minute;
       this.landscapeOn = await isLandscapeEnabled(ctx);
       await this.refreshBackupStatus(ctx);
+      await this.refreshAutoBackupState(ctx);
     } catch (err) {
       // 读设置失败就保持默认关闭，不阻断页面
     }
@@ -68,6 +75,12 @@ export struct SettingsView {
     const status: BackupStatus = await readBackupStatus(ctx);
     this.backupText = status.text;
     this.backupStale = status.stale;
+  }
+
+  private async refreshAutoBackupState(ctx: common.Context): Promise<void> {
+    const state: AutoBackupState = await readAutoBackupState(ctx);
+    this.autoBackupOn = state.enabled;
+    this.autoBackupText = state.text;
   }
 
   private say(text: string, error: boolean): void {
@@ -222,6 +235,59 @@ export struct SettingsView {
       this.timeSheet = false;
       this.say('提醒时刻没能保存，请重试', true);
     }
+  }
+
+  /** 自动本地备份开关：开启首次要选文件并持久化授权；关闭只停后续写入 */
+  private async toggleAutoBackup(on: boolean): Promise<void> {
+    const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    try {
+      if (on) {
+        const res: AutoBackupResult = await enableAutoBackup(ctx);
+        this.say(res.message, !res.ok);
+      } else {
+        await disableAutoBackup(ctx);
+        this.say('自动备份已关闭。', false);
+      }
+    } catch (err) {
+      this.say('自动备份设置没能保存，请重试。', true);
+    }
+    await this.refreshAutoBackupState(ctx);
+  }
+
+  /** 立即备份一次（沿用已授权文件；授权失效时引导重新选择） */
+  private async runAutoBackupNow(): Promise<void> {
+    const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    try {
+      const res: AutoBackupResult = await runAutoBackup(ctx, true);
+      this.say(res.message, !res.ok);
+    } catch (err) {
+      this.say('自动备份失败，请重试。', true);
+    }
+    await this.refreshAutoBackupState(ctx);
+  }
+
+  /** 重新选择备份文件并持久化授权 */
+  private async rebindAutoBackup(): Promise<void> {
+    const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    try {
+      const res: AutoBackupResult = await bindBackupFile(ctx);
+      this.say(res.message, !res.ok);
+    } catch (err) {
+      this.say('没能设置备份文件，请重试。', true);
+    }
+    await this.refreshAutoBackupState(ctx);
+  }
+
+  /** 卸载重装后，从自动备份 zip 恢复全部记录与电子书正文 */
+  private async importAutoBackupZip(): Promise<void> {
+    const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    try {
+      const res: AutoBackupResult = await restoreFromAutoBackupZip(ctx);
+      this.say(res.message, !res.ok);
+    } catch (err) {
+      this.say('恢复失败，请重试。', true);
+    }
+    await this.refreshAutoBackupState(ctx);
   }
 
   /** 全量数据备份（JSON） */
@@ -686,16 +752,69 @@ export struct SettingsView {
           .margin({ top: 24, bottom: 8 })
 
         Row() {
-          Text('数据只存在这台设备上，卸载简忆会全部清除。换机或卸载前，请先导出一份备份。电子书正文文件不包含在备份里，换机或重装后需要重新导入电子书，阅读进度、摘录和语录会恢复。')
-            .fontSize(10.5)
-            .fontColor(C.cinnabar)
-            .lineHeight(18)
+          Column() {
+            Text('数据只存在这台设备上，卸载简忆会清除沙箱数据。建议开启下方「自动本地备份」：每 7 天把全部记录和电子书正文打包到你选的文件，卸载重装后选这份文件即可恢复。手动导出的 JSON 不含电子书正文。')
+              .fontSize(10.5)
+              .fontColor(C.cinnabar)
+              .lineHeight(18)
+            Text('想防止小孩误卸载：在「设置 → 健康使用手机 → 孩子使用」设密码可限制卸载；应用锁只防打开，不防卸载。')
+              .fontSize(10.5)
+              .fontColor(C.ink3)
+              .lineHeight(18)
+              .margin({ top: 6 })
+          }
+          .alignItems(HorizontalAlign.Start)
         }
         .width('100%')
         .padding({ left: 12, right: 12, top: 10, bottom: 10 })
         .borderRadius(12)
         .backgroundColor(C.cinnabarSoft)
         .margin({ bottom: 8 })
+
+        Row() {
+          Column() {
+            Text('自动本地备份')
+              .fontSize(12)
+              .fontColor(C.ink2)
+            Text(this.autoBackupText.length > 0 ? this.autoBackupText : '每 7 天把全部记录与电子书正文打包到你选的文件，卸载后仍可找回')
+              .fontSize(10.5)
+              .fontColor(C.ink3)
+              .margin({ top: 5 })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.autoBackupOn })
+            .selectedColor(C.cinnabar)
+            .width(40)
+            .height(22)
+            .onChange((on: boolean) => {
+              this.toggleAutoBackup(on).catch(() => this.say('自动备份设置没能保存，请重试。', true));
+            })
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(14)
+        .backgroundColor(C.paper2)
+        .border({ width: 1, color: C.ruleSoft })
+        .alignItems(VerticalAlign.Center)
+
+        if (this.autoBackupOn) {
+          Row() {
+            Text('立即备份一次')
+              .fontSize(11)
+              .fontColor(C.cinnabar)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .onClick(() => this.runAutoBackupNow())
+            Text('更换备份文件')
+              .fontSize(11)
+              .fontColor(C.ink2)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .onClick(() => this.rebindAutoBackup())
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.End)
+          .margin({ top: 6 })
+        }
 
         Row() {
           Column() {
@@ -800,6 +919,33 @@ export struct SettingsView {
           this.importBackup().catch(() => this.say('恢复失败，请重试。', true));
         })
 
+        Row() {
+          Column() {
+            Text('从自动备份包恢复')
+              .fontSize(12)
+              .fontColor(C.ink2)
+            Text('选一份简忆-自动备份.zip，一次还原全部记录与电子书正文')
+              .fontSize(10.5)
+              .fontColor(C.ink3)
+              .margin({ top: 5 })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Text('›')
+            .fontSize(18)
+            .fontColor(C.ink3)
+        }
+        .width('100%')
+        .padding(14)
+        .margin({ top: 8 })
+        .borderRadius(14)
+        .backgroundColor(C.paper2)
+        .border({ width: 1, color: C.ruleSoft })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.importAutoBackupZip().catch(() => this.say('恢复失败，请重试。', true));
+        })
+
         if (this.hint.length > 0) {
           Text(this.hint)
             .fontSize(10.5)
@@ -808,7 +954,7 @@ export struct SettingsView {
             .alignSelf(ItemAlign.Start)
         }
 
-        Text('简忆 · 数据只留在这台设备上，卸载会清除')
+        Text('简忆 · 本地优先，数据只留在这台设备上')
           .fontSize(10.5)
           .fontColor(C.ink3)
           .margin({ top: 40 })

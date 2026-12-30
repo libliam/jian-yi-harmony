@@ -9,6 +9,7 @@ import {
 } from '../common/NotifyLaunch';
 import { isLockEnabled, lock } from '../common/AppLock';
 import { syncOrientation } from '../common/ScreenOrient';
+import { tryPeriodicBackup } from '../common/AutoBackup';
 
 const DOMAIN = 0x0000;
 
@@ -109,6 +110,8 @@ export default class EntryAbility extends UIAbility {
     }).catch(() => {
       // 读开关失败就保持当前状态，不因应用锁影响主流程
     });
+    // 自动本地备份：回到前台时静默检查 7 天周期，失败只记日志，不弹窗不阻断
+    tryPeriodicBackup(this.context).catch(() => {});
   }
 
   onBackground(): void {

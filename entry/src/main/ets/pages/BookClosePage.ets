@@ -240,6 +240,7 @@ struct BookClosePage {
   }
 
   build() {
+    Stack() {
     Column() {
       Row() {
         Text('‹ 返回')
@@ -398,7 +399,12 @@ struct BookClosePage {
     }
     .width('100%')
     .height('100%')
+    // 宽屏版心：内容列限宽居中，背景仍整屏铺满（根 Stack 默认居中）
+    .constraintSize({ maxWidth: S.contentMax })
     .padding({ left: S.pad, right: S.pad })
+    }
+    .width('100%')
+    .height('100%')
     // background 而非 backgroundColor：纸色延伸进状态栏 / 手势条避让区
     .background(C.paper)
   }

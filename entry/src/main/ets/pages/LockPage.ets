@@ -34,6 +34,8 @@ struct LockPage {
   @State pinMode: boolean = false;
   @State bioFails: number = 0;
   @State pinValue: string = '';
+  /** 横屏等矮屏：收紧纵向留白，保证标题、按钮与「忘记密码」一屏放得下 */
+  @State shortScreen: boolean = false;
   private autoTimer: number = -1;
   private leaving: boolean = false;
 
@@ -197,32 +199,32 @@ struct LockPage {
     Column() {
       Column() {
         Text('简')
-          .fontSize(46)
+          .fontSize(this.shortScreen ? 32 : 46)
           .fontFamily(SERIF)
           .fontColor(C.paper)
-          .width(72)
-          .height(72)
+          .width(this.shortScreen ? 52 : 72)
+          .height(this.shortScreen ? 52 : 72)
           .textAlign(TextAlign.Center)
           .backgroundColor(C.ink)
           .borderRadius(S.cardRadius)
-          .margin({ bottom: 34 })
+          .margin({ bottom: this.shortScreen ? 12 : 34 })
 
         Text('简忆已上锁')
           .fontSize(22)
           .fontFamily(SERIF)
           .fontColor(C.ink)
-          .margin({ bottom: 10 })
+          .margin({ bottom: this.shortScreen ? 6 : 10 })
 
         Text('你的记录只属于你。')
           .fontSize(13)
           .fontColor(C.ink3)
-          .margin({ bottom: 32 })
+          .margin({ bottom: this.shortScreen ? 12 : 32 })
 
         Text(this.hint)
           .fontSize(12)
           .fontColor(C.ink2)
           .textAlign(TextAlign.Center)
-          .margin({ bottom: 22 })
+          .margin({ bottom: this.shortScreen ? 10 : 22 })
           .padding({ left: 32, right: 32 })
 
         if (this.pinMode) {
@@ -254,7 +256,7 @@ struct LockPage {
             .borderRadius(S.pill)
             .width(220)
             .height(42)
-            .margin({ top: 22 })
+            .margin({ top: this.shortScreen ? 12 : 22 })
             .enabled(!this.busy && this.pinReady)
             .onClick(() => {
               this.doPin();
@@ -269,7 +271,7 @@ struct LockPage {
               .borderRadius(S.pill)
               .width(220)
               .height(42)
-              .margin({ top: 12 })
+              .margin({ top: this.shortScreen ? 8 : 12 })
               .enabled(!this.busy)
               .onClick(() => {
                 this.switchToBio();
@@ -297,7 +299,7 @@ struct LockPage {
             .borderRadius(S.pill)
             .width(220)
             .height(42)
-            .margin({ top: 12 })
+            .margin({ top: this.shortScreen ? 8 : 12 })
             .enabled(!this.busy)
             .onClick(() => {
               this.switchToPin();
@@ -308,7 +310,7 @@ struct LockPage {
           .fontSize(10.5)
           .fontColor(C.ink3)
           .textAlign(TextAlign.Center)
-          .margin({ top: 18 })
+          .margin({ top: this.shortScreen ? 8 : 18 })
           .padding({ left: 36, right: 36 })
       }
       .width('100%')
@@ -318,5 +320,12 @@ struct LockPage {
     .backgroundColor(C.paper)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
+    .padding({ top: this.shortScreen ? 8 : 0, bottom: this.shortScreen ? 8 : 0 })
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      const h: number = Number(newArea.height);
+      if (h > 0) {
+        this.shortScreen = h < 600;
+      }
+    })
   }
 }

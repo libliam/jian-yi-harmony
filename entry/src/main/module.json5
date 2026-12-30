@@ -42,6 +42,8 @@
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
+        // 放行横屏：实际是否随传感器旋转由 common/ScreenOrient 的横屏开关决定（默认允许，可关成锁竖屏）
+        "orientation": "auto_rotation_restricted",
         "skills": [
           {
             "entities": [

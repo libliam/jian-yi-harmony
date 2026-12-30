@@ -6,6 +6,7 @@ import { initDb } from '../db/JianYiDb';
 import { C } from '../common/Theme';
 import { sheetFromWant, stashNotifySheet } from '../common/NotifyLaunch';
 import { isLockEnabled, lock } from '../common/AppLock';
+import { syncOrientation } from '../common/ScreenOrient';
 
 const DOMAIN = 0x0000;
 
@@ -58,6 +59,12 @@ export default class EntryAbility extends UIAbility {
       // RESIZE 是页面高度随键盘收缩，弹层贴底就自然落在键盘上方；弹层自己的表单区高度也在
       // onAreaChange 里跟着缩（见 QuickSheet.measureFormMax）。
       win.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+
+      // 横屏开关：module.json5 放行了横屏，这里按保存的偏好收口（关掉横屏 = 锁竖屏）。
+      // 不 await：不挡启动，失败只记日志。
+      syncOrientation(this.context).catch((err: BusinessError) => {
+        hilog.error(DOMAIN, 'testTag', 'Failed to sync orientation: %{public}s', JSON.stringify(err));
+      });
     } catch (err) {
       const e = err as BusinessError;
       hilog.error(DOMAIN, 'testTag', 'Failed to setup window: %{public}s', JSON.stringify(e));

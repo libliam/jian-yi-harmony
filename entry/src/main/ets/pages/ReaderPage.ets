@@ -432,6 +432,21 @@ struct ReaderPage {
     }
   }
 
+  /**
+   * 弹层内容的最大高度（vp）：横屏等矮屏下面板不能被顶出屏幕，
+   * 超出的部分内部滚动、主操作按钮始终可见。
+   */
+  private sheetMaxH(): number {
+    if (this.viewH <= 0) {
+      return 420;
+    }
+    try {
+      return Math.max(160, Math.round(this.getUIContext().px2vp(this.viewH)) - 48);
+    } catch (err) {
+      return 420;
+    }
+  }
+
   /** 阅读组件高度：比正文区高 2×inset，多出来的上下两段用来放被顶出去的页眉页脚 */
   private readerHeight(): string {
     if (this.pageInset === INSET_NONE) {
@@ -1605,6 +1620,9 @@ struct ReaderPage {
         })
       }
       .width('100%')
+      // 宽屏阅读版心：正文列（含顶部栏、分页 / 上下滚动）限宽居中，两侧留白由根 Stack 的纸色铺满。
+      // 内层正文 Stack 的 onAreaChange 跟着拿到新版心宽度 → pageConfig.viewPortWidth 自动重算分页。
+      .constraintSize({ maxWidth: S.readerMax })
       .height('100%')
       .background(this.nightMode ? '#1C1B19' : C.paper)
 
@@ -1661,6 +1679,8 @@ struct ReaderPage {
     }
     .width('100%')
     .height('100%')
+    // 宽屏时正文列两侧的留白也铺纸色 / 夜间底色
+    .background(this.nightMode ? '#1C1B19' : C.paper)
   }
 
   @Builder
@@ -2030,7 +2050,8 @@ struct ReaderPage {
   /** 底部设置卡：目录 / 字号 / 行距 / 翻页方式 / 底色，样式跟应用其它弹层一致 */
   @Builder
   settingPanel() {
-    Column() {
+    Scroll() {
+      Column() {
       Row() {
         Text('目录')
           .fontSize(12)
@@ -2169,14 +2190,18 @@ struct ReaderPage {
       .border({ width: { top: 1 }, color: this.nightMode ? '#3A362E' : C.ruleSoft })
       .margin({ top: 4 })
       .onClick(() => this.openCloseBook())
+      }
+      .width('100%')
     }
     .width('88%')
+    .constraintSize({ maxWidth: S.sheetMax, maxHeight: this.sheetMaxH() })
     .padding({ left: 18, right: 18, top: 8, bottom: 8 })
     .borderRadius(S.cardRadius)
     .backgroundColor(this.nightMode ? '#26241F' : C.paper)
     .border({ width: 1, color: this.nightMode ? '#3A362E' : C.rule })
     .shadow({ radius: 20, color: '#221B1917', offsetX: 0, offsetY: 8 })
     .margin({ bottom: 28 })
+    .scrollBar(BarState.Off)
     // 面板内部的点击不要冒到遮罩上
     .onClick(() => {
     })
@@ -2209,7 +2234,7 @@ struct ReaderPage {
           .width('100%')
       }
       .width('100%')
-      .constraintSize({ maxHeight: 200 })
+      .constraintSize({ maxHeight: Math.min(200, Math.max(80, this.sheetMaxH() - 170)) })
       .margin({ top: 14 })
       .scrollBar(BarState.Off)
 
@@ -2235,6 +2260,7 @@ struct ReaderPage {
       .alignItems(VerticalAlign.Center)
     }
     .width('88%')
+    .constraintSize({ maxWidth: S.sheetMax })
     .padding({ left: 20, right: 20, top: 20, bottom: 16 })
     .borderRadius(S.cardRadius)
     .backgroundColor(this.nightMode ? '#26241F' : C.paper)
@@ -2275,7 +2301,7 @@ struct ReaderPage {
 
       TextArea({ placeholder: '比如：想弄明白作者是怎样一步步论证的……', text: this.purposeDraft })
         .width('100%')
-        .height(118)
+        .height(this.sheetMaxH() < 340 ? 72 : 118)
         .fontSize(13)
         .fontColor(this.nightMode ? C.darkText : C.ink)
         .placeholderColor(this.nightMode ? C.darkSub : C.ink3)
@@ -2302,6 +2328,7 @@ struct ReaderPage {
         })
     }
     .width('88%')
+    .constraintSize({ maxWidth: S.sheetMax })
     .padding({ left: 18, right: 18, top: 10, bottom: 16 })
     .borderRadius(S.cardRadius)
     .backgroundColor(this.nightMode ? '#26241F' : C.paper)
@@ -2372,7 +2399,7 @@ struct ReaderPage {
         .width('100%')
       }
       .width('100%')
-      .constraintSize({ maxHeight: 250 })
+      .constraintSize({ maxHeight: Math.min(250, Math.max(90, this.sheetMaxH() - 128)) })
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
 
@@ -2403,6 +2430,7 @@ struct ReaderPage {
       .margin({ top: 16 })
     }
     .width('88%')
+    .constraintSize({ maxWidth: S.sheetMax })
     .padding({ left: 18, right: 18, top: 8, bottom: 16 })
     .borderRadius(S.cardRadius)
     .backgroundColor(this.nightMode ? '#26241F' : C.paper)

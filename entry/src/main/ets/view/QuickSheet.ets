@@ -168,8 +168,9 @@ export struct QuickSheet {
       return;
     }
     let budget: number = Math.round(height - 120);
-    if (budget < 220) {
-      budget = 220;
+    // 低至 110：横屏 + 键盘同时挤压时可用高度只有两百出头，下限若仍是 220 会顶出屏幕
+    if (budget < 110) {
+      budget = 110;
     }
     if (budget > 520) {
       budget = 520;
@@ -731,6 +732,8 @@ export struct QuickSheet {
         }
       }
       .width('100%')
+      // 宽屏版心：抽屉限宽居中贴底（Stack 对齐 Bottom），遮罩仍整屏
+      .constraintSize({ maxWidth: S.sheetMax })
       .padding({ left: 22, right: 22, bottom: 26 })
       .borderRadius({ topLeft: 24, topRight: 24 })
       .backgroundColor(C.paper)

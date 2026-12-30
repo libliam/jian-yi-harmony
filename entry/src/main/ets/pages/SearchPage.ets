@@ -8,6 +8,7 @@
 import { C } from '../common/Theme';
 import { attachUiContext, guardLock } from '../common/Bus';
 import { SearchPanel } from '../view/SearchPanel';
+import { ContentFrame } from '../view/ContentFrame';
 
 @Entry
 @Component
@@ -19,7 +20,9 @@ struct SearchPage {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      SearchPanel()
+      ContentFrame() {
+        SearchPanel()
+      }
     }
     .width('100%')
     .height('100%')

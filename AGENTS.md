@@ -784,3 +784,51 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 5. **按钮文案就是契约，验收按文案验去向**。「回书架」原来只 `back()` 弹回阅读页，「存成手记」成功后页内 hint 被 TextArea 清空触发的 `onChange` 冲掉——两处都是「逻辑没报错但用户看得见的行为不对」。清空输入框后再写提示，要么写在不被冲掉的字段，要么补 Toast。
 6. **真机测试要留回滚手段**。测之前先导出备份、测完「覆盖」恢复；涉及不可逆状态（合上书、`percent=1`）一律用测试书走，别拿真实在读的书当试验品——《被讨厌的勇气》最后停在 100% / 已合上，就是反例（界面无法撤销，只能备份覆盖加重导）。
 7. **真机自动化要点**：输入文字用 `uitest uiInput inputText` 比 `textin` 稳；长按走 `ui.sh` 的 `longpress`；锁屏时只能装机不能验收，先把能离线做的（编译、Node 解析核对）做完，解锁后一轮把验点带齐（详见 3.25 / 3.40）。
+
+---
+
+## 3.42 语录页更紧凑 + 摘录并入 chip 条 + 横屏支持与开关（2026-12-29，编译通过，未真机验证）
+
+### A. 语录页（`view/QuoteView.ets`，用户反馈：摘录单拎在右侧样式不好、会压住下面内容；想整体更紧凑）
+- **摘录不再单独固定在右侧**：与标签共用同一条 chip 条，顺序 `全部 / 摘录 N / 哲思 / 写作 / 生活 / 工作 / 未分类`；摘录沿用朱砂色区分（选中实心朱砂、未选描边朱砂），仍显示条数。单选语义：点「摘录」只看摘录（不改记住的分类），点任意标签 / 全部退出摘录；再点已选 chip 无动作（`toggleExcerpt` 已删）。`followChip()` 下标按新顺序算（摘录 = 1，标签 = index + 2）。
+- **紧凑**：chip 内边距 7→6、chip 条下间距 18→10；语录卡 padding 20/22→13/15、引号 30→24、正文 16.5/32→15.5/29、底部行上边距 12→8；摘录卡 padding 18/14→13/10、原文行高 29→26、感悟行高 22→20、操作行上边距 6→2（操作文字本身的点击热区未缩）；剪藏卡 padding 18/20→13/15、间距同步收紧；底部「记一句」按钮 14→11。
+- 列表排序、`ForEach` key、摘录模式的数据来源与 `QUOTE_EXCERPT_KEY` 一次性跳转逻辑都没动。
+
+### B. 横屏支持与开关
+- **新增 `common/ScreenOrient.ets`**：偏好存 Preferences `jianyi_display` 的 `allow_landscape`（默认 true，读不到也按 true）；`applyOrientation(ctx, allow)` 用 `window.getLastWindow(ctx)` → `setPreferredOrientation(allow ? AUTO_ROTATION_RESTRICTED : PORTRAIT)`；`syncOrientation(ctx)` = 读偏好 + 应用。
+  - 选 `AUTO_ROTATION_RESTRICTED` 而不是 `AUTO_ROTATION`：跟随传感器但**受系统控制中心「自动旋转」开关控制**（系统关了自动旋转就保持竖屏，不绕过系统设置）；关掉应用内开关则 `PORTRAIT` 永久锁竖屏，横着拿也转回竖屏。
+- **`module.json5`**：EntryAbility 加 `"orientation": "auto_rotation_restricted"` 放行横屏（此前未声明方向）。
+- **`EntryAbility.onWindowStageCreate`**：拿到主窗口设置完键盘避让后调 `syncOrientation(this.context)`（不 await，失败只记日志），冷启动按保存的偏好收口。
+- **设置页新增「显示 · 横屏显示」开关**（`view/SettingsView.ets`，放在最上面、隐私之前）：副标题「允许横过来用；关闭后固定竖屏（受系统「自动旋转」开关控制）」；切换时写偏好 + 立刻 `applyOrientation`，并弹 Toast（hint 在页面底部可能不在屏内）。默认开启。
+- **矮屏适配（横屏可用性）**：
+  - `LockPage`：`onAreaChange` 高度 < 600vp 视为矮屏，收紧 logo（72→52）、各段间距、按钮间距，保证密码 / 生物识别 + 忘记密码说明一屏放得下；
+  - `QuickSheet.applyViewHeight`：表单区预算下限 220 → 110（横屏 + 键盘同时挤压时可用高度只剩两百出头，旧下限会把底部按钮顶出屏幕）；
+  - `ReaderPage`：新增 `sheetMaxH()`（正文区高度 vp − 48），设置面板改为 `Scroll` 包裹并 `constraintSize maxHeight`（横屏下整块面板高于屏，内部滚动）；摘录面板原文区上限 `min(250, sheetMaxH()-128)`；读前目的卡原文区上限 `min(200, sheetMaxH()-170)`；阅读目的 TextArea 在 `sheetMaxH()<340` 时 118→72。
+  - 其他页面（今日 / 待办 / 计划 / 阅读书架 / 二级页 / 目录 / 收尾 / 设置）本身就是滚动列表，横屏不阻断；未做横屏专属双栏排版。
+- **验证**：`hvigorw assembleHap` BUILD SUCCESSFUL（仅原有 `getContext` 弃用告警）。**未真机验证**：手机无线调试连不上（`172.28.40.174:42491` Connect failed，`hdc list targets` 为空）。
+  - 待真机验：① 语录页 chip 顺序与摘录风格、切换摘录 / 标签、紧凑后的观感与点击热区；② 设置页「显示 · 横屏显示」默认开，横拿手机各页（今日 / 语录 / 待办 / 阅读：仿真、横滑、上下 / 计划 / 设置 / 录入手写弹层 / 阅读页设置与摘录面板 / 锁屏页）是否可用不裁切；③ 关掉开关立刻转回竖屏且锁住，杀进程重开仍竖屏；④ 重新打开开关可转横屏；⑤ 系统控制中心关掉「自动旋转」时，开着应用内开关也保持竖屏（AUTO_ROTATION_RESTRICTED 语义）。
+  - **真机验证（2026-12-29 16:05-16:15，无线调试 172.28.40.61:42491）**：① 语录页 chip 顺序、紧凑观感、摘录/标签切换通过（并修掉下节 3.43 的选中态 bug）；② 设置页开关默认开、关闭 Toast 与 `aa force-stop` 重启后持久化、重开恢复默认均通过；③ 物理横屏旋转 hdc 无命令可注入，横屏各页与矮屏面板仍待用户横过手机人工确认。
+
+---
+
+## 3.43 `@Builder` 按值传参不建立状态依赖（2026-12-29 真机踩坑）
+
+- 现象：`QuoteView` 把 `active` 布尔和 `` `摘录 ${this.excerptCount}` `` 当普通参数传给 `@Builder chipPill(label, active, accent)`；点 chip 后列表和页眉都刷新了，但 chip 的高亮底色与「摘录 N」数字停在初次渲染值（显示「摘录 0」而列表有 1 条，且高亮始终留在「全部」）。
+- 根因：ArkUI `@Builder` 按值传参不跟踪状态变量，参数变化不会触发 builder 内 UI 刷新；此前 `ForEach` 内直接写 `Text(...)` 读 `this.chip` / `this.excerptMode` 就没这个问题。
+- 规则：**`@Builder` 内凡是依赖 `@State` / `@StorageLink` 的显示或选中态，必须在 builder 函数体内直接读 `this.xxx`，不要用值参传进去**；只有固定文本/回调标识才按值传。改法见 `view/QuoteView.ets` 的 `chipPill`。
+
+### 3.44 横屏底部留白：`expandSafeArea` 不改子节点布局，要 `setWindowLayoutFullScreen`（2026-12-29 真机）
+- 现象：横屏（2720×1260，density 3.25 → 388vp 高）底部 tab 固定 76vp 过高，且 tab 下方还有 91px（28vp）空白。
+- `pages/Index.ets` 矮屏自适应：tab 条 76→52vp（上 8vp 呼吸位离分隔线 + 下 14vp 手势避让）、字标横排、浮动「＋」缩小上移；竖屏不变。（最初压到 44vp 无上内边距，用户反馈文字贴着顶部分隔线，改为 52vp + top: 8vp，内容位置不动、分隔线上移 8vp。）
+- **踩坑**：`expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])` 挂在 Stack / Column / tabbar 任一层（含双层）都只扩自身绘制 bounds，**不重新布局子节点**，底部 tab 停在 y=1169px；`windowRect.height` 和 `display.getDefaultDisplaySync().height` 横屏都报 1169px，拿不到 1260px。
+- 正解：横屏 `window.getLastWindow(context)` → `setWindowLayoutFullScreen(true)`（竖屏 false，冷启动 + `windowSizeChange` 同步），布局真正铺到 1260px，tabbar 自己留 14vp bottom padding 避开手势横条。真机确认 tabbar [0,1117][2720,1260]、内容区 1026→1117px、tab 文字下方留白 ~117→~53px。
+- 注意：竖屏务必 `setWindowLayoutFullScreen(false)`，否则内容会顶进状态栏。
+
+### 3.45 宽屏版心限宽（P0 + P1，2026-12-30 真机横屏验证）
+- 常量在 `common/Theme.ets`：`contentMax = 600`（主内容 / 二级页 / 设置 / 目录 / 合上书）、`sheetMax = 520`（QuickSheet 抽屉、阅读页四个面板、设置页对话框）、`readerMax = 560`（阅读正文列）。手机竖屏（360–430vp）不触发，零变化。
+- 统一容器 `view/ContentFrame.ets`（外层 100% 居中 + 内层 `constraintSize({ maxWidth })`）；`SubPage` / `GrowthPage` / `SearchPage` 直接包视图。
+- `pages/Index.ets`：主内容 Stack 限宽 600 居中；tabbar 外层背景与顶线通栏、内层五个 tab 行限宽 600 居中（高度 = `tabH - 上下 padding`，别用 `height('100%')` 否则撑破）；悬浮「＋」按 `sideMargin = (屏宽 - 600)/2` 对齐版心右缘。
+- `view/SettingsView.ets`：Scroll 内容限宽 600；PIN / 回顾时刻对话框 maxWidth 520。`BookCatalogPage` / `BookClosePage` 根 Column 限宽 600，背景通栏。`QuickSheet` 抽屉限宽 520 居中贴底，遮罩仍全屏。
+- `pages/ReaderPage.ets`：正文 Column（顶部栏 + ReadPageComponent + 自绘 scrollReader）限宽 560 居中，背景移到根 Stack 通栏；设置 / 读前卡 / 目的 / 摘录面板 maxWidth 520。分页宽度不用手动改：inner Stack `onAreaChange` → `viewW` → `pageConfig.viewPortWidth` 自动按新版心重算，ReaderKit 自己重新分页（仿真/横滑都验过，翻页正常，切回上下也正常）。自绘滚动 `contentWidthVp()` 随版心变为 516。
+- **横屏真机实测（2720×1260，density≈3.25，≈837vp 宽）**：主内容列 `[385,0][2335,1091]` 居中、tab 行 `[385,1119][2335,1217]` 居中、FAB 右缘贴版心右缘；今日/语录/待办/书架/计划/设置/搜索/目录/阅读页/读前卡/设置面板/QuickSheet 全部正常。QuickSheet 横屏下受既有 `applyViewHeight` 限制（高约 274vp + 滚动），底部按钮不丢，属 3.42 既有行为。计划页空状态下方露出的半截椭圆是「加重复提醒」按钮，可滚动，不是错位。
+- 折叠屏宽度（680–720vp）本机没有设备，未实测；逻辑与横屏同一条 `maxWidth` 路径，折叠开合/旋转实时生效（纯约束，无尺寸监听）。

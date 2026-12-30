@@ -20,6 +20,7 @@ import {
 import {
   isReviewEnabled, enableReview, disableReview, getReviewTime, setReviewTime, ReviewTime
 } from '../common/Reminder';
+import { isLandscapeEnabled, setLandscapeEnabled, applyOrientation } from '../common/ScreenOrient';
 
 @Component
 export struct SettingsView {
@@ -29,6 +30,8 @@ export struct SettingsView {
   @State reviewOn: boolean = false;
   @State reviewHour: number = 20;
   @State reviewMinute: number = 30;
+  /** 横屏显示开关：默认允许，关闭后锁定竖屏（见 common/ScreenOrient.ets） */
+  @State landscapeOn: boolean = true;
   @State backupText: string = '';
   @State backupStale: boolean = false;
   @State hint: string = '';
@@ -54,6 +57,7 @@ export struct SettingsView {
       const t: ReviewTime = await getReviewTime(ctx);
       this.reviewHour = t.hour;
       this.reviewMinute = t.minute;
+      this.landscapeOn = await isLandscapeEnabled(ctx);
       await this.refreshBackupStatus(ctx);
     } catch (err) {
       // 读设置失败就保持默认关闭，不阻断页面
@@ -171,6 +175,25 @@ export struct SettingsView {
 
   private pad2(n: number): string {
     return n < 10 ? `0${n}` : `${n}`;
+  }
+
+  /** 横屏开关：写偏好并立即把方向应用到窗口；关闭后立刻转回竖屏并锁住 */
+  private async setLandscape(on: boolean): Promise<void> {
+    this.landscapeOn = on;
+    try {
+      const ctx: common.Context = getContext(this) as common.Context;
+      await setLandscapeEnabled(ctx, on);
+      await applyOrientation(ctx, on);
+      this.say('', false);
+      // 提示走 Toast：hint 在页面底部，刚拨完开关时不一定在屏内
+      this.getUIContext().getPromptAction().showToast({
+        message: on ? '已允许横屏：横过手机即可转横屏' : '已关闭横屏：固定竖屏',
+        duration: 1800
+      });
+    } catch (err) {
+      this.landscapeOn = !on;
+      this.say('横屏设置没能保存，请重试', true);
+    }
   }
 
   /** 打开每晚回顾时刻选择 */
@@ -410,6 +433,7 @@ export struct SettingsView {
         .margin({ top: 22 })
       }
       .width('86%')
+      .constraintSize({ maxWidth: S.sheetMax })
       .padding(22)
       .borderRadius(S.cardRadius)
       .backgroundColor(C.paper2)
@@ -474,6 +498,7 @@ export struct SettingsView {
         .margin({ top: 20 })
       }
       .width('86%')
+      .constraintSize({ maxWidth: S.sheetMax })
       .padding(22)
       .borderRadius(S.cardRadius)
       .backgroundColor(C.paper2)
@@ -504,12 +529,46 @@ export struct SettingsView {
         .width('100%')
         .padding({ top: 14, bottom: 22 })
 
-        Text('隐私')
+        Text('显示')
           .fontSize(10.5)
           .fontColor(C.ink3)
           .letterSpacing(2)
           .alignSelf(ItemAlign.Start)
           .margin({ bottom: 8 })
+
+        Row() {
+          Column() {
+            Text('横屏显示')
+              .fontSize(12)
+              .fontColor(C.ink2)
+            Text('允许横过来用；关闭后固定竖屏（受系统「自动旋转」开关控制）')
+              .fontSize(10.5)
+              .fontColor(C.ink3)
+              .margin({ top: 5 })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.landscapeOn })
+            .selectedColor(C.cinnabar)
+            .width(40)
+            .height(22)
+            .onChange((on: boolean) => {
+              this.setLandscape(on).catch(() => this.say('横屏设置没能保存，请重试', true));
+            })
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(14)
+        .backgroundColor(C.paper2)
+        .border({ width: 1, color: C.ruleSoft })
+        .alignItems(VerticalAlign.Center)
+
+        Text('隐私')
+          .fontSize(10.5)
+          .fontColor(C.ink3)
+          .letterSpacing(2)
+          .alignSelf(ItemAlign.Start)
+          .margin({ top: 20, bottom: 8 })
 
         Row() {
           Column() {
@@ -760,6 +819,8 @@ export struct SettingsView {
     }
     .width('100%')
     .height('100%')
+    // 宽屏版心：设置内容限宽居中（根 Stack 默认居中）；两个弹层仍按整屏对齐
+    .constraintSize({ maxWidth: S.contentMax })
     .scrollBar(BarState.Off)
 
       if (this.pinSheet) {

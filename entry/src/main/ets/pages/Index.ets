@@ -10,7 +10,7 @@
  */
 
 import { common } from '@kit.AbilityKit';
-import { promptAction } from '@kit.ArkUI';
+import { display, promptAction, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { initDb } from '../db/JianYiDb';
 import { clearDemoDataIfNeeded, seedDemoDataIfEmpty, seedGrowthIfEmpty } from '../db/Seed';
@@ -51,12 +51,60 @@ struct Index {
   @StorageLink('uiNotifySheet') @Watch('onNotify') notifySheet: string = '';
   @State ready: boolean = false;
   @State error: string = '';
+  /** 横屏等矮屏：底部 tab 收成一行紧凑条，避免固定 76vp 在 388vp 高的屏上占掉五分之一 */
+  @State shortScreen: boolean = false;
+  /** 宽屏版心两侧留白（vp）：让悬浮「＋」贴着版心右缘，而不是贴到屏幕边 */
+  @State sideMargin: number = 0;
   private lastBackAt: number = 0;
+
+  private tabH(): number {
+    // 横屏 52vp：上 8vp 呼吸位（离顶部分隔线不挤）+ 内容 + 下 14vp 手势避让
+    return this.shortScreen ? 52 : S.tabbarHeight;
+  }
+
+  private win: window.Window | undefined = undefined;
+  private onWinResize = (_size: window.Size): void => {
+    this.syncWindowHeight();
+  };
+
+  /** 按整屏高度判横屏矮屏，横屏切沉浸式全屏布局把底部手势避让区收回来 */
+  private syncWindowHeight(): void {
+    if (!this.win) {
+      return;
+    }
+    try {
+      const disp = display.getDefaultDisplaySync();
+      const hPx: number = disp.height;
+      if (hPx > 0) {
+        const vp: number = this.getUIContext().px2vp(hPx);
+        this.shortScreen = vp < 600;
+        // 宽屏版心：屏宽超过 contentMax 时两侧留白 = (屏宽 - 版心) / 2，悬浮按钮跟着版心右缘走
+        if (disp.width > 0) {
+          const wVp: number = this.getUIContext().px2vp(disp.width);
+          this.sideMargin = Math.max(0, (wVp - S.contentMax) / 2);
+        }
+        // 横屏走沉浸式全屏布局，把底部 30vp 手势避让区收回来给 tab 条；
+        // 竖屏恢复避开安全区。tab 条自己留 14vp bottom padding 避开手势横条
+        this.win.setWindowLayoutFullScreen(this.shortScreen).catch(() => {
+          // 不支持时退回安全区内布局
+        });
+      }
+    } catch (err) {
+      // 取不到窗口尺寸就退回安全区内 100% 布局
+    }
+  }
 
   async aboutToAppear(): Promise<void> {
     ensureUiState();
     attachUiContext(this.getUIContext());
     const context: common.Context = getContext(this) as common.Context;
+    try {
+      this.win = await window.getLastWindow(context);
+      this.syncWindowHeight();
+      this.win.on('windowSizeChange', this.onWinResize);
+    } catch (winErr) {
+      // 窗口监听失败不影响主流程
+    }
     try {
       await initDb(context);
       // 一次性清掉开发期示例数据（老设备曾灌过），只清一次；失败不影响主流程
@@ -128,6 +176,14 @@ struct Index {
    * 页面显示时挂载 UIContext 给导航总线（页面栈入口，见 common/Bus.ets），
    * 并从后台 / 桌面回到前台时重拉一次数据，各视图用 @Watch('dbRevision') 刷新。
    */
+  aboutToDisappear(): void {
+    try {
+      this.win?.off('windowSizeChange', this.onWinResize);
+    } catch (err) {
+      // 忽略
+    }
+  }
+
   onPageShow(): void {
     attachUiContext(this.getUIContext());
     if (this.ready) {
@@ -193,6 +249,8 @@ struct Index {
             }
           }
           .width('100%')
+          // 宽屏版心：主内容列限宽居中，手机竖屏（≤600vp）取满不变
+          .constraintSize({ maxWidth: S.contentMax })
           .layoutWeight(1)
         }
 
@@ -200,6 +258,8 @@ struct Index {
       }
       .width('100%')
       .height('100%')
+      // 子项按版心居中（主内容列已有 maxWidth，tabbar 外层仍通栏）
+      .alignItems(HorizontalAlign.Center)
       // 用 background 而非 backgroundColor：纸色会延伸进状态栏 / 手势条避让区，内容仍留在安全区（背景沉浸）
       .background(C.paper)
 
@@ -207,16 +267,19 @@ struct Index {
       if (this.ready && this.sheetType.length === 0) {
         Button() {
           Text('＋')
-            .fontSize(24)
+            .fontSize(this.shortScreen ? 20 : 24)
             .fontColor(C.paper)
             .fontWeight(FontWeight.Normal)
         }
-        .width(50)
-        .height(50)
-        .borderRadius(25)
+        .width(this.shortScreen ? 42 : 50)
+        .height(this.shortScreen ? 42 : 50)
+        .borderRadius(this.shortScreen ? 21 : 25)
         .backgroundColor(C.ink)
         .shadow({ radius: 24, color: '#331B1917', offsetX: 0, offsetY: 10 })
-        .margin({ right: 22, bottom: S.tabbarHeight + 22 })
+        .margin({
+          right: this.sideMargin + (this.shortScreen ? 16 : 22),
+          bottom: this.tabH() + (this.shortScreen ? 12 : 22)
+        })
         .zIndex(10)
         .onClick(() => openSheet('more'))
       }
@@ -231,23 +294,40 @@ struct Index {
 
   @Builder
   tabbar() {
+    // 外层通栏（背景 / 顶线铺满），内层五个 tab 限宽居中，宽屏不摊到两头
     Row() {
+      Row() {
       ForEach(TABS, (item: TabItem, index: number) => {
         Column() {
-          Text(item.mark)
-            .fontFamily(SERIF)
-            .fontSize(17)
-            .fontColor(this.currentTab === index ? C.ink : C.ink3)
-          Text(item.label)
-            .fontSize(9.5)
-            .fontColor(this.currentTab === index ? C.ink : C.ink3)
-            .margin({ top: 3 })
+          if (this.shortScreen) {
+            // 横屏矮屏：字标横排成一行，tab 条压到 52vp，上方留呼吸位、下方留手势区
+            Row() {
+              Text(item.mark)
+                .fontFamily(SERIF)
+                .fontSize(15)
+                .fontColor(this.currentTab === index ? C.ink : C.ink3)
+              Text(item.label)
+                .fontSize(10)
+                .fontColor(this.currentTab === index ? C.ink : C.ink3)
+                .margin({ left: 5 })
+            }
+            .alignItems(VerticalAlign.Center)
+          } else {
+            Text(item.mark)
+              .fontFamily(SERIF)
+              .fontSize(17)
+              .fontColor(this.currentTab === index ? C.ink : C.ink3)
+            Text(item.label)
+              .fontSize(9.5)
+              .fontColor(this.currentTab === index ? C.ink : C.ink3)
+              .margin({ top: 3 })
+          }
           Row()
             .width(4)
             .height(4)
             .borderRadius(2)
             .backgroundColor(C.cinnabar)
-            .margin({ top: 5 })
+            .margin({ top: this.shortScreen ? 3 : 5 })
             .opacity(this.currentTab === index ? 1 : 0)
         }
         .layoutWeight(1)
@@ -255,10 +335,20 @@ struct Index {
         .justifyContent(FlexAlign.Center)
         .onClick(() => switchTab(index))
       }, (item: TabItem, index: number) => `${index}-${item.label}`)
+      }
+      .width('100%')
+      // 高度写死 = 外条高 - 上下内边距，避免百分比在带 padding 的父容器里歧义
+      .height(this.tabH() - (this.shortScreen ? 22 : 8))
+      .constraintSize({ maxWidth: S.contentMax })
+      .padding({ left: 12, right: 12 })
     }
     .width('100%')
-    .height(S.tabbarHeight)
-    .padding({ left: 12, right: 12, bottom: 8 })
+    .height(this.tabH())
+    .justifyContent(FlexAlign.Center)
+    .padding({
+      top: this.shortScreen ? 8 : 0,
+      bottom: this.shortScreen ? 14 : 8
+    })
     .backgroundColor(C.paper)
     .border({ width: { top: 1 }, color: C.ruleSoft })
     .zIndex(5)

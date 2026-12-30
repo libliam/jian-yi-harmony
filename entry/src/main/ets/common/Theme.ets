@@ -36,6 +36,12 @@ export class S {
   static readonly pill: number = 100;
   static readonly tabbarHeight: number = 76;
   static readonly contentBottom: number = 100;
+  /** 宽屏版心：主内容列最大宽度（vp）。普通手机竖屏 ≤600，完全不受影响 */
+  static readonly contentMax: number = 600;
+  /** 宽屏弹层：底部抽屉 / 阅读页面板最大宽度（vp） */
+  static readonly sheetMax: number = 520;
+  /** 宽屏阅读：正文列最大宽度（vp），分页与上下滚动共用 */
+  static readonly readerMax: number = 560;
 }
 
 /** 标题宋体、正文无衬线；正文行高不低于 1.9 */

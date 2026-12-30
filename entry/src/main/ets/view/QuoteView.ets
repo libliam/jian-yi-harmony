@@ -9,9 +9,9 @@
  * 不再当筛选项，所以 chip 条里没有「剪藏」。
  *
  * 2026-12-03 起的「摘录」：阅读页长按选中收藏的原文 + 感悟，存在另一张表里。
- * 它自带「回原文那一段」的锚点，和语录不是一回事 —— 2026-12-04 起从分类 chip 里拿出来，
- * 做成 chip 条右侧的固定入口，避免和标签维度混在一起。摘录卡片可补写感悟、删掉、
- * 或点「原文 ↗」跳回书里那一段。
+ * 它自带「回原文那一段」的锚点，和语录不是一回事 —— 2026-12-29 起按用户反馈放回同一条 chip 条：
+ * 固定排在「全部」后面，用朱砂色区分（不再单拎在右侧，避免视觉割裂 / 压住下面的内容）。
+ * 摘录卡片可补写感悟、删掉、或点「原文 ↗」跳回书里那一段。
  */
 
 import { EntryRow, EntryType, ExcerptRow } from '../db/Models';
@@ -27,8 +27,11 @@ import { C, S, SERIF } from '../common/Theme';
 import { formatDotDate } from '../common/DateUtil';
 import { PageHead, EmptyState } from './Parts';
 
-/** 分类只按标签一个维度；「摘录」是右侧固定入口，不在这排里；「剪藏」是类型不是分类 */
-const QUOTE_CHIPS: string[] = ['全部', '哲思', '写作', '生活', '工作', '未分类'];
+/** 分类只按标签一个维度；「剪藏」是类型不是分类 */
+const CHIP_ALL: string = '全部';
+/** 摘录入口固定排在「全部」后面，跟标签共用一条 chip 条（2026-12-29） */
+const CHIP_EXCERPT: string = '摘录';
+const TAG_CHIPS: string[] = ['哲思', '写作', '生活', '工作', '未分类'];
 /** 底部 tab 里「阅读」的下标，摘录空态指路用 */
 const TAB_READER: number = 3;
 
@@ -79,12 +82,26 @@ export struct QuoteView {
     }
   }
 
-  /** 切换分类入口：写持久化、重拉数据、chip 条跟随、列表回顶 */
+  /**
+   * 切换 chip：写持久化、重拉数据、chip 条跟随、列表回顶。
+   * 「摘录」与标签共用一套单选语义：点摘录只是切到摘录列表，不改记住的分类；
+   * 点任一标签 / 全部就退出摘录模式。再点当前已选的 chip 不做任何事。
+   */
   private async goChip(chip: string): Promise<void> {
+    if (chip === CHIP_EXCERPT) {
+      if (this.excerptMode) {
+        return;
+      }
+      this.excerptMode = true;
+      await this.load();
+      this.followChip();
+      this.resetScroll();
+      return;
+    }
     if (chip === this.chip && !this.excerptMode) {
       return;
     }
-    // 从摘录入口切回任一分类：退出摘录模式
+    // 从摘录切回任一分类：退出摘录模式
     this.excerptMode = false;
     setQuoteChip(chip);
     await this.load();
@@ -96,17 +113,17 @@ export struct QuoteView {
     await this.goChip(chip);
   }
 
-  /** 摘录入口：独立开关，不影响记住的分类；再点一次回语录 */
-  private async toggleExcerpt(): Promise<void> {
-    this.excerptMode = !this.excerptMode;
-    await this.load();
-    this.resetScroll();
-  }
-
   /** chip 条把选中项滚到可见；组件还没挂上时 scrollToIndex 会抛，忽略即可 */
   private followChip(): void {
+    let index: number = 0;
+    if (this.excerptMode) {
+      index = 1;
+    } else if (this.chip !== CHIP_ALL) {
+      const tagIndex: number = TAG_CHIPS.indexOf(this.chip);
+      index = tagIndex >= 0 ? tagIndex + 2 : 0;
+    }
     try {
-      this.chipScroller.scrollToIndex(QUOTE_CHIPS.indexOf(this.chip), true, ScrollAlign.CENTER);
+      this.chipScroller.scrollToIndex(index, true, ScrollAlign.CENTER);
     } catch (err) {
       // 首次布局前调用会抛，忽略
     }
@@ -163,6 +180,32 @@ export struct QuoteView {
     await this.load();
   }
 
+  /**
+   * chip 条里的一颗：accent=true 是「摘录」入口（朱砂色），其余是标签分类。
+   * 选中态必须在 builder 体内直接读 this.excerptMode / this.chip，不能用值参传 active：
+   * @Builder 按值传参不建立状态依赖，切换分类时 chip 样式会停在旧态（真机 2026-12-29 踩到）。
+   */
+  @Builder
+  chipPill(tag: string, accent: boolean) {
+    // 摘录条数也在 builder 体内读 this.excerptCount，否则按值传 label 会停在初次渲染的「摘录 0」
+    Text(accent ? `摘录 ${this.excerptCount}` : tag)
+      .fontSize(11.5)
+      .fontColor((accent ? this.excerptMode : (!this.excerptMode && this.chip === tag))
+        ? C.paper : (accent ? C.cinnabar : C.ink2))
+      .padding({ left: 13, right: 13, top: 6, bottom: 6 })
+      .borderRadius(S.pill)
+      .border({
+        width: 1,
+        color: accent ? C.cinnabar : ((!this.excerptMode && this.chip === tag) ? C.ink : C.rule)
+      })
+      .backgroundColor((accent ? this.excerptMode : (!this.excerptMode && this.chip === tag))
+        ? (accent ? C.cinnabar : C.ink) : C.paper)
+      .margin({ right: 6 })
+      .onClick(() => {
+        this.pickChip(accent ? CHIP_EXCERPT : tag);
+      })
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
@@ -174,39 +217,23 @@ export struct QuoteView {
             : `${this.total} 句 · 已记`
         })
 
+        // 全部 / 摘录 / 各标签同一条 chip 条：摘录紧挨「全部」，用朱砂色区分
         Row() {
           Scroll(this.chipScroller) {
             Row() {
-              ForEach(QUOTE_CHIPS, (chip: string) => {
-                Text(chip)
-                  .fontSize(11.5)
-                  .fontColor(this.chip === chip && !this.excerptMode ? C.paper : C.ink2)
-                  .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                  .borderRadius(S.pill)
-                  .border({ width: 1, color: this.chip === chip && !this.excerptMode ? C.ink : C.rule })
-                  .backgroundColor(this.chip === chip && !this.excerptMode ? C.ink : C.paper)
-                  .margin({ right: 8 })
-                  .onClick(() => this.pickChip(chip))
+              this.chipPill(CHIP_ALL, false)
+              this.chipPill('', true)
+              ForEach(TAG_CHIPS, (chip: string) => {
+                this.chipPill(chip, false)
               }, (chip: string) => chip)
             }
           }
           .scrollable(ScrollDirection.Horizontal)
           .scrollBar(BarState.Off)
           .layoutWeight(1)
-
-          // 摘录是独立入口，固定在右侧不占分类位；朱砂色区别于标签维度
-          Text(`摘录 ${this.excerptCount}`)
-            .fontSize(11.5)
-            .fontColor(this.excerptMode ? C.paper : C.cinnabar)
-            .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-            .borderRadius(S.pill)
-            .border({ width: 1, color: C.cinnabar })
-            .backgroundColor(this.excerptMode ? C.cinnabar : C.paper)
-            .margin({ left: 4 })
-            .onClick(() => this.toggleExcerpt())
         }
         .width('100%')
-        .padding({ bottom: 18 })
+        .padding({ bottom: 10 })
 
         Scroll(this.listScroller) {
           Column() {
@@ -239,8 +266,8 @@ export struct QuoteView {
                 .border({ width: 1, color: C.rule, style: BorderStyle.Dashed })
                 .borderRadius(14)
                 .width('100%')
-                .padding({ top: 14, bottom: 14 })
-                .margin({ top: 6 })
+                .padding({ top: 11, bottom: 11 })
+                .margin({ top: 2 })
                 .onClick(() => openSheet('quote'))
             }
           }
@@ -298,7 +325,7 @@ export struct QuoteView {
           .onClick(() => switchTab(TAB_READER))
       }
       .width('100%')
-      .padding({ top: 40, bottom: 34 })
+      .padding({ top: 24, bottom: 24 })
     } else {
       ForEach(this.excerpts, (item: ExcerptRow) => {
         this.excerptCard(item)
@@ -328,7 +355,7 @@ export struct QuoteView {
       Text(item.quoteText)
         .fontFamily(SERIF)
         .fontSize(15)
-        .lineHeight(29)
+        .lineHeight(26)
         .fontColor(C.ink)
         .textAlign(TextAlign.JUSTIFY)
         .maxLines(8)
@@ -336,17 +363,17 @@ export struct QuoteView {
         .width('100%')
         .padding({ left: 12, right: 6 })
         .border({ width: { left: 2 }, color: C.cinnabar })
-        .margin({ top: 12 })
+        .margin({ top: 8 })
 
       if (item.note !== null && item.note.length > 0) {
         Text(item.note)
           .fontSize(12)
-          .lineHeight(22)
+          .lineHeight(20)
           .fontColor(C.ink2)
           .width('100%')
           .padding({ left: 12 })
           .border({ width: { left: 2 }, color: C.rule })
-          .margin({ top: 12 })
+          .margin({ top: 8 })
       }
 
       Row() {
@@ -368,11 +395,11 @@ export struct QuoteView {
           .onClick(() => this.confirmRemove(item))
       }
       .width('100%')
-      .margin({ top: 6 })
+      .margin({ top: 2 })
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .padding({ top: 18, bottom: 14 })
+    .padding({ top: 13, bottom: 10 })
     .border({ width: { top: 1 }, color: C.rule })
     .alignItems(HorizontalAlign.Start)
   }
@@ -443,19 +470,18 @@ export struct QuoteView {
     Column() {
       Text('“')
         .fontFamily(SERIF)
-        .fontSize(30)
+        .fontSize(24)
         .fontColor(C.cinnabar)
         .opacity(0.5)
-        .height(30)
+        .height(22)
         .alignSelf(ItemAlign.Start)
 
       Text(item.content)
         .fontFamily(SERIF)
-        .fontSize(16.5)
-        .lineHeight(32)
+        .fontSize(15.5)
+        .lineHeight(29)
         .fontColor(C.ink)
         .textAlign(TextAlign.JUSTIFY)
-        .margin({ top: 2 })
 
       Row() {
         Text(item.source ? item.source : displayTags(item.tags))
@@ -477,10 +503,10 @@ export struct QuoteView {
         .onClick(() => this.star(item))
       }
       .width('100%')
-      .margin({ top: 12 })
+      .margin({ top: 8 })
     }
     .width('100%')
-    .padding({ top: 20, bottom: 22 })
+    .padding({ top: 13, bottom: 15 })
     .border({ width: { top: 1 }, color: C.rule })
     .alignItems(HorizontalAlign.Start)
     .onClick(() => openQuote(item.id))
@@ -509,25 +535,25 @@ export struct QuoteView {
         .fontColor(C.ink)
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .margin({ top: 10 })
+        .margin({ top: 8 })
 
       Text(item.content)
         .fontSize(12)
-        .lineHeight(23)
+        .lineHeight(21)
         .fontColor(C.ink2)
         .maxLines(3)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .margin({ top: 8 })
+        .margin({ top: 6 })
 
       if (item.url !== null) {
         Text('阅读原文 →')
           .fontSize(10)
           .fontColor(C.cinnabar)
-          .margin({ top: 11 })
+          .margin({ top: 8 })
       }
     }
     .width('100%')
-    .padding({ top: 18, bottom: 20 })
+    .padding({ top: 13, bottom: 15 })
     .border({ width: { top: 1 }, color: C.rule })
     .alignItems(HorizontalAlign.Start)
     .onClick(() => openQuote(item.id))

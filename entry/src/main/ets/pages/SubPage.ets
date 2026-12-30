@@ -10,6 +10,7 @@ import { C } from '../common/Theme';
 import { attachUiContext, closeSheet, guardLock } from '../common/Bus';
 import { SubPages } from '../view/SubPages';
 import { QuickSheet } from '../view/QuickSheet';
+import { ContentFrame } from '../view/ContentFrame';
 
 @Entry
 @Component
@@ -32,7 +33,9 @@ struct SubPage {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      SubPages()
+      ContentFrame() {
+        SubPages()
+      }
       if (this.sheetType.length > 0) {
         QuickSheet()
       }

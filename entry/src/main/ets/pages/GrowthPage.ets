@@ -10,6 +10,7 @@ import { C } from '../common/Theme';
 import { attachUiContext, closeSheet, guardLock } from '../common/Bus';
 import { GrowthView } from '../view/GrowthView';
 import { QuickSheet } from '../view/QuickSheet';
+import { ContentFrame } from '../view/ContentFrame';
 
 @Entry
 @Component
@@ -31,7 +32,9 @@ struct GrowthPage {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      GrowthView()
+      ContentFrame() {
+        GrowthView()
+      }
       if (this.sheetType.length > 0) {
         QuickSheet()
       }

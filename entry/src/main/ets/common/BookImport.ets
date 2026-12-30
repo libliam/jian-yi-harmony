@@ -12,7 +12,7 @@ import { picker, fileIo } from '@kit.CoreFileKit';
 import { bookParser } from '@kit.ReaderKit';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { addBook, listBooks } from '../db/BookRepo';
+import { addBook, replaceBookFile } from '../db/BookRepo';
 import { BookRow } from '../db/Models';
 
 const BOOKS_DIR: string = 'books';
@@ -25,11 +25,20 @@ export interface ImportResult {
   chapters: number;
 }
 
+/** 选文件 → 复制进沙箱 → 解析出来的书目信息（还没入库） */
+interface PreparedBook {
+  dest: string;
+  title: string;
+  author: string | null;
+  format: string;
+  chapters: number;
+}
+
 /**
- * 选一本本地书并入库。返回 null 表示用户取消或解析失败。
- * context 用 UIAbilityContext.filesDir 定位沙箱目录。
+ * 让用户选一本本地书并复制进沙箱、解析元信息。
+ * 返回 null 表示用户取消或格式读不了。
  */
-export async function importLocalBook(context: common.UIAbilityContext): Promise<ImportResult | null> {
+async function pickAndPrepare(context: common.UIAbilityContext): Promise<PreparedBook | null> {
   const options: picker.DocumentSelectOptions = {
     fileSuffixFilters: SUFFIXES,
     maxSelectNumber: 1
@@ -77,10 +86,46 @@ export async function importLocalBook(context: common.UIAbilityContext): Promise
     const author: string | null = info.bookCreator !== undefined && info.bookCreator.length > 0
       ? info.bookCreator : null;
     const format: string = suffix.replace('.', '').toUpperCase();
-    const id: string = await addBook(title, author, dest, format, null, spines.length);
-    return { bookId: id, title: title, author: author, chapters: spines.length };
+    return { dest: dest, title: title, author: author, format: format, chapters: spines.length };
   } catch (err) {
     // 解析失败：文件已复制进沙箱，但没入库，留着无害（下次导入会用新时间戳）
+    return null;
+  }
+}
+
+/**
+ * 选一本本地书并入库。返回 null 表示用户取消或解析失败。
+ * context 用 UIAbilityContext.filesDir 定位沙箱目录。
+ */
+export async function importLocalBook(context: common.UIAbilityContext): Promise<ImportResult | null> {
+  const prepared: PreparedBook | null = await pickAndPrepare(context);
+  if (prepared === null) {
+    return null;
+  }
+  try {
+    const id: string = await addBook(prepared.title, prepared.author, prepared.dest, prepared.format, null,
+      prepared.chapters);
+    return { bookId: id, title: prepared.title, author: prepared.author, chapters: prepared.chapters };
+  } catch (err) {
+    return null;
+  }
+}
+
+/**
+ * 给「正文已丢失」的书重新补正文：选同一本电子书，换上正文文件，
+ * 覆盖原来的书目信息，但沿用同一条书架记录（进度、阅读目的、合上时间、摘录都在）。
+ */
+export async function reimportBookFile(context: common.UIAbilityContext,
+  bookId: string): Promise<ImportResult | null> {
+  const prepared: PreparedBook | null = await pickAndPrepare(context);
+  if (prepared === null) {
+    return null;
+  }
+  try {
+    await replaceBookFile(bookId, prepared.title, prepared.author, prepared.dest, prepared.format,
+      prepared.chapters);
+    return { bookId: bookId, title: prepared.title, author: prepared.author, chapters: prepared.chapters };
+  } catch (err) {
     return null;
   }
 }

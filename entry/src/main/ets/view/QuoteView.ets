@@ -21,7 +21,7 @@ import {
 import { listExcerpts, countExcerpts, removeExcerpt, updateExcerptNote } from '../db/ExcerptRepo';
 import {
   bumpRevision, openSheet, openQuote, openExcerptSource, switchTab,
-  QUOTE_CHIP_KEY, QUOTE_EXCERPT_KEY, setQuoteChip
+  QUOTE_CHIP_KEY, QUOTE_EXCERPT_KEY, QUOTE_PENDING_KEY, setQuoteChip, openThemes
 } from '../common/Bus';
 import { C, S, SERIF } from '../common/Theme';
 import { formatDotDate } from '../common/DateUtil';
@@ -46,6 +46,9 @@ export struct QuoteView {
   @StorageLink(QUOTE_CHIP_KEY) chip: string = '全部';
   /** 摘录是独立入口，不占分类位；打开时列表显示摘录。今日页点旧摘录时由一次性标记切过来 */
   @State excerptMode: boolean = false;
+  /** 外部入口的一次性标记：今日页点旧摘录 / 桌面「今日一句」点某条语录 */
+  @StorageLink(QUOTE_EXCERPT_KEY) @Watch('onEntryFlags') excerptFlag: boolean = false;
+  @StorageLink(QUOTE_PENDING_KEY) @Watch('onEntryFlags') quotePending: string = '';
   /** chip 条滚到当前选中项；列表切分类后回顶 */
   private chipScroller: Scroller = new Scroller();
   private listScroller: Scroller = new Scroller();
@@ -56,14 +59,37 @@ export struct QuoteView {
 
   async aboutToAppear(): Promise<void> {
     // 从今日页点旧摘录进来：一次性切到摘录入口；标记取完就清，下一次普通切到语录页仍默认看语录
-    const jump: boolean | undefined = AppStorage.get<boolean>(QUOTE_EXCERPT_KEY);
-    if (jump === true) {
+    if (this.excerptFlag) {
+      this.excerptFlag = false;
       this.excerptMode = true;
-      AppStorage.setOrCreate<boolean>(QUOTE_EXCERPT_KEY, false);
     }
     await this.load();
     // 记住的分类可能不在首屏，chip 条初始就滚到它
     this.followChip();
+    this.consumePendingQuote();
+  }
+
+  /** 语录页已挂载时（停在 tab 1）收到外部入口标记：就地切换 / 打开详情 */
+  onEntryFlags(): void {
+    if (this.excerptFlag) {
+      this.excerptFlag = false;
+      if (!this.excerptMode) {
+        this.excerptMode = true;
+        this.load();
+        this.followChip();
+        this.resetScroll();
+      }
+    }
+    this.consumePendingQuote();
+  }
+
+  /** 桌面「今日一句」要打开的语录：取走 id 清掉标记，再压详情页 */
+  private consumePendingQuote(): void {
+    if (this.quotePending.length > 0) {
+      const id: string = this.quotePending;
+      this.quotePending = '';
+      openQuote(id);
+    }
   }
 
   onRev(): void {
@@ -231,6 +257,12 @@ export struct QuoteView {
           .scrollable(ScrollDirection.Horizontal)
           .scrollBar(BarState.Off)
           .layoutWeight(1)
+          // 主题聚合入口：固定在 chip 条右侧不随滚动，独立页面（不占分类位）
+          Text('主题 ›')
+            .fontSize(11.5)
+            .fontColor(C.cinnabar)
+            .padding({ left: 10, right: 2, top: 6, bottom: 6 })
+            .onClick(() => openThemes())
         }
         .width('100%')
         .padding({ bottom: 10 })

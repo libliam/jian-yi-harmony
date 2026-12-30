@@ -4,17 +4,31 @@ import { window, KeyboardAvoidMode } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { initDb } from '../db/JianYiDb';
 import { C } from '../common/Theme';
-import { sheetFromWant, stashNotifySheet } from '../common/NotifyLaunch';
+import {
+  sheetFromWant, stashNotifySheet, dailyKindFromWant, dailyIdFromWant, stashNotifyDaily
+} from '../common/NotifyLaunch';
 import { isLockEnabled, lock } from '../common/AppLock';
 import { syncOrientation } from '../common/ScreenOrient';
 
 const DOMAIN = 0x0000;
 
 export default class EntryAbility extends UIAbility {
+  /** 通知 / 快捷方式 / 桌面卡片拉起：解析 Want 并暂存点击意图 */
+  private consumeWant(want: Want): void {
+    const sheet: string = sheetFromWant(want);
+    // 桌面「今日一句」卡片：额外带上具体要打开哪一条。
+    // 必须先写目标再写 sheet：应用热启动时 sheet 一写进 AppStorage 就会同步触发
+    // Index 的 @Watch 消费，顺序反了会先消费到空目标（真机 2026-12-30 踩到）。
+    if (sheet === 'daily') {
+      stashNotifyDaily(dailyKindFromWant(want), dailyIdFromWant(want));
+    }
+    stashNotifySheet(sheet);
+  }
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
     // 点通知冷启动：先把目标录入类型暂存，Index 数据就绪后消费（见 NotifyLaunch.ets）
-    stashNotifySheet(sheetFromWant(want));
+    this.consumeWant(want);
     // 提前预热数据库连接。Index 里还会 await 一次，initDb 用同一个 Promise 保证只建表一次。
     initDb(this.context).catch(() => {
       hilog.error(DOMAIN, 'testTag', '%{public}s', 'Failed to init jianyi.db');
@@ -24,7 +38,7 @@ export default class EntryAbility extends UIAbility {
   /** 点通知热启动：Ability 已在前台/后台实例复用，Want 走这里而不是 onCreate */
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onNewWant');
-    stashNotifySheet(sheetFromWant(want));
+    this.consumeWant(want);
   }
 
   onDestroy(): void {

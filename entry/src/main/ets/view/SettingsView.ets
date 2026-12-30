@@ -1,7 +1,7 @@
 /**
  * 简忆 · 设置页内容
  *
- * 隐私 / 数据 / 提醒三类设置集中在这里。底层能力分别来自
+ * 提醒 / 显示 / 隐私 / 数据四类设置集中在这里。底层能力分别来自
  * common/AppLock、common/DataExport、common/Reminder，本层只做状态与交互。
  */
 
@@ -529,12 +529,74 @@ export struct SettingsView {
         .width('100%')
         .padding({ top: 14, bottom: 22 })
 
-        Text('显示')
+        Text('提醒')
           .fontSize(10.5)
           .fontColor(C.ink3)
           .letterSpacing(2)
           .alignSelf(ItemAlign.Start)
           .margin({ bottom: 8 })
+
+        Row() {
+          Column() {
+            Text('每晚回顾提醒')
+              .fontSize(12)
+              .fontColor(C.ink2)
+            Text(`每天 ${this.reviewHour}:${this.pad2(this.reviewMinute)} 提醒你记一句、收个尾`)
+              .fontSize(10.5)
+              .fontColor(C.ink3)
+              .margin({ top: 5 })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: $$this.reviewOn })
+            .selectedColor(C.cinnabar)
+            .width(40)
+            .height(22)
+            .onChange((on: boolean) => {
+              this.setReview(on).catch(() => this.say('提醒设置没能保存，稍后再试', true));
+            })
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(14)
+        .backgroundColor(C.paper2)
+        .border({ width: 1, color: C.ruleSoft })
+        .alignItems(VerticalAlign.Center)
+
+        Row() {
+          Column() {
+            Text('回顾时刻')
+              .fontSize(12)
+              .fontColor(C.ink2)
+            Text('改时刻后，已开启的提醒会自动重新安排')
+              .fontSize(10.5)
+              .fontColor(C.ink3)
+              .margin({ top: 5 })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Text(`${this.reviewHour}:${this.pad2(this.reviewMinute)}`)
+            .fontSize(13)
+            .fontColor(C.ink)
+          Text('›')
+            .fontSize(18)
+            .fontColor(C.ink3)
+        }
+        .width('100%')
+        .padding(14)
+        .margin({ top: 8 })
+        .borderRadius(14)
+        .backgroundColor(C.paper2)
+        .border({ width: 1, color: C.ruleSoft })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => this.openReviewTime())
+
+        Text('显示')
+          .fontSize(10.5)
+          .fontColor(C.ink3)
+          .letterSpacing(2)
+          .alignSelf(ItemAlign.Start)
+          .margin({ top: 24, bottom: 8 })
 
         Row() {
           Column() {
@@ -737,68 +799,6 @@ export struct SettingsView {
         .onClick(() => {
           this.importBackup().catch(() => this.say('恢复失败，请重试。', true));
         })
-
-        Text('提醒')
-          .fontSize(10.5)
-          .fontColor(C.ink3)
-          .letterSpacing(2)
-          .alignSelf(ItemAlign.Start)
-          .margin({ top: 24, bottom: 8 })
-
-        Row() {
-          Column() {
-            Text('每晚回顾提醒')
-              .fontSize(12)
-              .fontColor(C.ink2)
-            Text(`每天 ${this.reviewHour}:${this.pad2(this.reviewMinute)} 提醒你记一句、收个尾`)
-              .fontSize(10.5)
-              .fontColor(C.ink3)
-              .margin({ top: 5 })
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-          Toggle({ type: ToggleType.Switch, isOn: $$this.reviewOn })
-            .selectedColor(C.cinnabar)
-            .width(40)
-            .height(22)
-            .onChange((on: boolean) => {
-              this.setReview(on).catch(() => this.say('提醒设置没能保存，稍后再试', true));
-            })
-        }
-        .width('100%')
-        .padding(14)
-        .borderRadius(14)
-        .backgroundColor(C.paper2)
-        .border({ width: 1, color: C.ruleSoft })
-        .alignItems(VerticalAlign.Center)
-
-        Row() {
-          Column() {
-            Text('回顾时刻')
-              .fontSize(12)
-              .fontColor(C.ink2)
-            Text('改时刻后，已开启的提醒会自动重新安排')
-              .fontSize(10.5)
-              .fontColor(C.ink3)
-              .margin({ top: 5 })
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-          Text(`${this.reviewHour}:${this.pad2(this.reviewMinute)}`)
-            .fontSize(13)
-            .fontColor(C.ink)
-          Text('›')
-            .fontSize(18)
-            .fontColor(C.ink3)
-        }
-        .width('100%')
-        .padding(14)
-        .margin({ top: 8 })
-        .borderRadius(14)
-        .backgroundColor(C.paper2)
-        .border({ width: 1, color: C.ruleSoft })
-        .alignItems(VerticalAlign.Center)
-        .onClick(() => this.openReviewTime())
 
         if (this.hint.length > 0) {
           Text(this.hint)

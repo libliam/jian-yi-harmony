@@ -17,12 +17,14 @@ import { Want } from '@kit.AbilityKit';
 import { reminderAgentManager } from '@kit.BackgroundTasksKit';
 
 export const NOTIFY_KEY: string = 'uiNotifySheet';
+/** 桌面「今日一句」卡片点进来的目标，存成 "kind|id"（kind: entry 语录 / excerpt 摘录） */
+export const DAILY_TARGET_KEY: string = 'uiNotifyDaily';
 
 const BUNDLE_NAME: string = 'com.libliam.jianyi';
 const ABILITY_NAME: string = 'EntryAbility';
 
-/** 白名单：只认本应用四类提醒与图标快捷方式，防止 Want 参数被伪造出未知 sheet */
-const SHEETS: string[] = ['task', 'habit', 'event', 'growth', 'quote', 'think'];
+/** 白名单：只认本应用四类提醒、图标快捷方式与桌面卡片，防止 Want 参数被伪造出未知 sheet */
+const SHEETS: string[] = ['task', 'habit', 'event', 'growth', 'quote', 'think', 'daily'];
 
 /** 提醒请求里带上的点击跳转参数。sheet 为录入弹层类型，见 Bus.openSheet */
 export function sheetWantAgent(sheet: string): reminderAgentManager.WantAgent {
@@ -61,6 +63,45 @@ export function stashNotifySheet(sheet: string): void {
 export function takeNotifySheet(): string {
   const got: string | undefined = AppStorage.get<string>(NOTIFY_KEY);
   AppStorage.setOrCreate<string>(NOTIFY_KEY, '');
+  return got === undefined ? '' : got;
+}
+
+/** 桌面「今日一句」卡片带的条目类型：只认 entry / excerpt，其余按空处理 */
+export function dailyKindFromWant(want: Want): string {
+  const params: Record<string, Object> | undefined = want.parameters;
+  if (params === undefined) {
+    return '';
+  }
+  const raw: Object | undefined = params['dailyKind'];
+  if (raw === undefined) {
+    return '';
+  }
+  const kind: string = String(raw);
+  return kind === 'entry' || kind === 'excerpt' ? kind : '';
+}
+
+/** 桌面「今日一句」卡片带的条目 id；空串 = 当时没有句子可点 */
+export function dailyIdFromWant(want: Want): string {
+  const params: Record<string, Object> | undefined = want.parameters;
+  if (params === undefined) {
+    return '';
+  }
+  const raw: Object | undefined = params['dailyId'];
+  if (raw === undefined) {
+    return '';
+  }
+  return String(raw);
+}
+
+/** 暂存「今日一句」的点击目标，等 Index 就绪后消费 */
+export function stashNotifyDaily(kind: string, id: string): void {
+  AppStorage.setOrCreate<string>(DAILY_TARGET_KEY, `${kind}|${id}`);
+}
+
+/** 取走并清空「今日一句」目标，返回 "kind|id" */
+export function takeNotifyDaily(): string {
+  const got: string | undefined = AppStorage.get<string>(DAILY_TARGET_KEY);
+  AppStorage.setOrCreate<string>(DAILY_TARGET_KEY, '');
   return got === undefined ? '' : got;
 }
 

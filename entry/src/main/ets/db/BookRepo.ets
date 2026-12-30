@@ -156,6 +156,37 @@ export async function setBookPurpose(bookId: string, purpose: string | null): Pr
 }
 
 /**
+ * 重新导入补正文：同一条书架记录换上新的正文文件与元信息。
+ * 只动文件与书目信息，保留 id、阅读进度、阅读目的、合上时间与摘录的关联；
+ * 新文件章节数比旧进度小时把章节位置收回 0，避免跳转到不存在的章节。
+ */
+export async function replaceBookFile(
+  bookId: string,
+  title: string,
+  author: string | null,
+  filePath: string,
+  format: string | null,
+  totalPages: number
+): Promise<void> {
+  const existing: BookRow | null = await getBook(bookId);
+  const now: number = Date.now();
+  const outOfRange: boolean = existing !== null && existing.lastChapter >= totalPages;
+  const row: relationalStore.ValuesBucket = {
+    'title': title,
+    'author': author,
+    'file_path': filePath,
+    'format': format,
+    'total_pages': totalPages,
+    'last_chapter': outOfRange ? 0 : (existing !== null ? existing.lastChapter : 0),
+    'last_offset': outOfRange ? 0 : (existing !== null ? existing.lastOffset : 0),
+    'updated_at': now
+  };
+  const predicates = new relationalStore.RdbPredicates(TABLE);
+  predicates.equalTo('id', bookId).isNull('deleted_at');
+  await db().update(row, predicates);
+}
+
+/**
  * 删书要同时删文件，但文件删除是文件系统的事，不归仓库管。
  * 这里只负责把数据库记录标掉，返回 filePath 让调用方去删文件。
  */

@@ -25,6 +25,20 @@ export function today(): string {
   return toDay(new Date());
 }
 
+/**
+ * 把 'YYYY-MM-DD' 换成自纪元起的整天数：同一天恒定，跨天 +1。
+ * 旧句重遇（今日页卡片与桌面「今日一句」卡片）按这个数取模选句，保证两边同一天选到同一条。
+ */
+export function dayOrdinal(day: string): number {
+  const parts: string[] = day.split('-');
+  if (parts.length !== 3) {
+    return 0;
+  }
+  const ms: number = Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  const n: number = Math.floor(ms / 86400000);
+  return n % 100000;
+}
+
 export function todayBig(): string {
   return `${new Date().getDate()}`;
 }

@@ -11,7 +11,7 @@ import { BookRow } from '../db/Models';
 import { listBooks, currentReading, removeBook } from '../db/BookRepo';
 import { bumpRevision, openBookClose, openReaderPage } from '../common/Bus';
 import { setReaderBook } from '../pages/ReaderPage';
-import { importLocalBook, bookFileExists } from '../common/BookImport';
+import { importLocalBook, reimportBookFile, bookFileExists } from '../common/BookImport';
 import { C, S, SERIF, SANS } from '../common/Theme';
 import { formatShortDate } from '../common/DateUtil';
 import { PageHead } from './Parts';
@@ -151,7 +151,7 @@ export struct ReaderView {
   private percentText(b: BookRow): string {
     // 正文文件不在了（卸载 / 清数据会删掉沙箱副本，备份也不含正文）：直接说明，别让用户点进去报解析失败
     if (this.isMissing(b.id)) {
-      return b.finishedAt !== null ? `已合上 · ${formatShortDate(b.finishedAt)} · 正文已丢失` : '正文已丢失 · 可重新导入';
+      return b.finishedAt !== null ? `已合上 · ${formatShortDate(b.finishedAt)} · 点此重新导入` : '正文已丢失 · 点此重新导入';
     }
     if (b.finishedAt !== null) {
       return `已合上 · ${formatShortDate(b.finishedAt)}`;
@@ -224,10 +224,35 @@ export struct ReaderView {
     return c === null ? 0 : c.totalPages;
   }
 
-  /** 打开某本书：先写跨页参数，再压入系统页面栈 */
+  /** 打开某本书：正文丢了的书先让用户选一本电子书补回来，覆盖原记录后再进阅读页 */
   private openBook(b: BookRow): void {
+    if (this.isMissing(b.id)) {
+      this.reimportBook(b).catch(() => {
+        this.hint = '导入失败，请确认文件格式后重试。';
+      });
+      return;
+    }
     setReaderBook(b.id);
     openReaderPage();
+  }
+
+  /** 给「正文已丢失」的书重新补正文：选同一本电子书 → 换上正文（保留进度 / 目的 / 摘录）→ 进阅读页 */
+  private async reimportBook(b: BookRow): Promise<void> {
+    this.hint = '';
+    try {
+      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      const result = await reimportBookFile(ctx, b.id);
+      if (result === null) {
+        this.hint = '没有重新导入：可能取消了选择，或这份文件暂时读不了（支持 epub / txt / pdf / mobi）。';
+        return;
+      }
+      bumpRevision();
+      await this.load();
+      setReaderBook(b.id);
+      openReaderPage();
+    } catch (err) {
+      this.hint = '导入失败，请确认文件格式后重试。';
+    }
   }
 
   /** 导入本地电子书：picker → 复制到沙箱 → 解析入库 → 刷新书架 */

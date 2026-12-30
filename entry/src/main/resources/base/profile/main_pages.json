@@ -8,6 +8,7 @@
     "pages/BookCatalogPage",
     "pages/BookClosePage",
     "pages/LockPage",
-    "pages/SettingsPage"
+    "pages/SettingsPage",
+    "pages/ThemePage"
   ]
 }

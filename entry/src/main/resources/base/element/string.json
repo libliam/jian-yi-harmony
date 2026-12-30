@@ -33,6 +33,14 @@
       "value": "今日待办速览，点一下记新事"
     },
     {
+      "name": "widget_daily_display_name",
+      "value": "简忆 · 今日一句"
+    },
+    {
+      "name": "widget_daily_desc",
+      "value": "每天翻出一句你存下的话，点一下回到它"
+    },
+    {
       "name": "shortcut_quick_note_label",
       "value": "记一笔"
     },

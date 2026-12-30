@@ -16,9 +16,10 @@ import { initDb } from '../db/JianYiDb';
 import { clearDemoDataIfNeeded, seedDemoDataIfEmpty, seedGrowthIfEmpty } from '../db/Seed';
 import {
   ensureUiState, attachUiContext, bumpRevision,
-  switchTab, openSheet, closeSheet, returnToHome
+  switchTab, openSheet, closeSheet, returnToHome,
+  openQuoteExcerpts, openQuoteFromOutside
 } from '../common/Bus';
-import { takeNotifySheet, tabForNotifySheet } from '../common/NotifyLaunch';
+import { takeNotifySheet, tabForNotifySheet, takeNotifyDaily } from '../common/NotifyLaunch';
 import { isLockEnabled, isLocked, lock, repairLegacyLock, repairStuckLock } from '../common/AppLock';
 import { openLock } from '../common/Bus';
 import { C, S, SERIF } from '../common/Theme';
@@ -168,8 +169,30 @@ struct Index {
     }
     // 弹层只画在 Index 上：从快捷方式 / 通知拉起时若停在设置等二级页，先退回主页再开，别让弹层被压住
     returnToHome();
+    if (sheet === 'daily') {
+      this.openDailyFromWidget();
+      return;
+    }
     switchTab(tabForNotifySheet(sheet));
     openSheet(sheet);
+  }
+
+  /** 桌面「今日一句」卡片点进来：切到语录页，再按卡片带的条目打开（摘录进摘录分段） */
+  private openDailyFromWidget(): void {
+    const raw: string = takeNotifyDaily();
+    const sep: number = raw.indexOf('|');
+    const kind: string = sep >= 0 ? raw.substring(0, sep) : '';
+    const id: string = sep >= 0 ? raw.substring(sep + 1) : '';
+    switchTab(1);
+    if (id.length === 0) {
+      // 当时没有句子可点：只落在语录页，用户能看到空态与入口
+      return;
+    }
+    if (kind === 'excerpt') {
+      openQuoteExcerpts();
+    } else {
+      openQuoteFromOutside(id);
+    }
   }
 
   /**

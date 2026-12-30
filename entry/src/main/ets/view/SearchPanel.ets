@@ -6,7 +6,7 @@
  */
 
 import { searchAll, SEARCH_GROUPS, SearchHit, emptySearchTip } from '../db/SearchRepo';
-import { closeSearch, switchTab, setTodoPane, openSheet, openGrowth } from '../common/Bus';
+import { closeSearch, switchTab, setTodoPane, openSheet, openGrowth, openThemes } from '../common/Bus';
 import { C, S } from '../common/Theme';
 
 const RECENT: string[] = ['梭罗', '评审', '双链', '瓦尔登湖'];
@@ -112,6 +112,24 @@ export struct SearchPanel {
               }, (word: string) => word)
             }
             .width('100%')
+
+            // 主题聚合入口：不搜具体词时，按主题看看存下的句子
+            Row() {
+              Text('按主题看看')
+                .fontSize(11.5)
+                .fontColor(C.ink2)
+              Blank()
+              Text('›')
+                .fontSize(14)
+                .fontColor(C.ink3)
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .borderRadius(S.smallRadius)
+            .border({ width: 1, color: C.rule })
+            .margin({ top: 18 })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => openThemes())
 
             Text('一次搜全部：语录、剪藏、待办、待思、书架、微光。\n不用记分类，想到什么词就搜什么词。')
               .fontSize(10.5)

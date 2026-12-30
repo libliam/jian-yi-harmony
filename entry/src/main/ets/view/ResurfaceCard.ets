@@ -13,7 +13,7 @@ import { listResurfaceQuotes } from '../db/EntryRepo';
 import { listExcerpts } from '../db/ExcerptRepo';
 import { bumpRevision, openQuote, openQuoteExcerpts } from '../common/Bus';
 import { C, SERIF } from '../common/Theme';
-import { today } from '../common/DateUtil';
+import { today, dayOrdinal } from '../common/DateUtil';
 
 interface ResurfaceItem {
   /** 'entry' 语录 / 'excerpt' 摘录 */
@@ -65,19 +65,8 @@ export struct ResurfaceCard {
       return;
     }
     pool.sort((a: ResurfaceItem, b: ResurfaceItem): number => a.createdAt - b.createdAt);
-    const idx: number = this.dayOrdinal(today()) % pool.length;
+    const idx: number = dayOrdinal(today()) % pool.length;
     this.item = pool[idx];
-  }
-
-  /** 把 'YYYY-MM-DD' 换成自纪元起的整天数：同一天恒定，跨天 +1 */
-  private dayOrdinal(day: string): number {
-    const p: string[] = day.split('-');
-    if (p.length !== 3) {
-      return 0;
-    }
-    const ms: number = Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
-    const n: number = Math.floor(ms / 86400000);
-    return n % 100000;
   }
 
   private itemText(): string {

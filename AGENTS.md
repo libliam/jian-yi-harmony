@@ -832,3 +832,15 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 - `pages/ReaderPage.ets`：正文 Column（顶部栏 + ReadPageComponent + 自绘 scrollReader）限宽 560 居中，背景移到根 Stack 通栏；设置 / 读前卡 / 目的 / 摘录面板 maxWidth 520。分页宽度不用手动改：inner Stack `onAreaChange` → `viewW` → `pageConfig.viewPortWidth` 自动按新版心重算，ReaderKit 自己重新分页（仿真/横滑都验过，翻页正常，切回上下也正常）。自绘滚动 `contentWidthVp()` 随版心变为 516。
 - **横屏真机实测（2720×1260，density≈3.25，≈837vp 宽）**：主内容列 `[385,0][2335,1091]` 居中、tab 行 `[385,1119][2335,1217]` 居中、FAB 右缘贴版心右缘；今日/语录/待办/书架/计划/设置/搜索/目录/阅读页/读前卡/设置面板/QuickSheet 全部正常。QuickSheet 横屏下受既有 `applyViewHeight` 限制（高约 274vp + 滚动），底部按钮不丢，属 3.42 既有行为。计划页空状态下方露出的半截椭圆是「加重复提醒」按钮，可滚动，不是错位。
 - 折叠屏宽度（680–720vp）本机没有设备，未实测；逻辑与横屏同一条 `maxWidth` 路径，折叠开合/旋转实时生效（纯约束，无尺寸监听）。
+
+### 3.46 主题聚合页 + 每日一句卡片 + 发版收尾的踩坑（2026-12-30 真机）
+
+- **`@StorageLink` 本地赋值会同步触发自己的 `@Watch`**：`QuoteView.aboutToAppear` 里 `this.excerptFlag = false` 立刻重入 `onEntryFlags()`（此时 `excerptMode` 还是 false），日志可见 `aboutToAppear flag=1` 后紧跟 `onEntryFlags flag=0 mode=0`。写「赋值 → 改另一状态」的顺序时留意：watcher 里看到的可能是中间态。`aboutToAppear` 里先读 `@StorageLink` 标志再置 false 时，watcher 因标志已 false 直接跳过，行为正确，别反过来写。
+- **AppStorage 多 key 的写入顺序就是消费顺序**：`EntryAbility.consumeWant` 先把 `uiNotifySheet` 写进 AppStorage 会同步触发 `Index` 的 `@Watch('onNotify')` → `consumeNotify()` 抢先消费 `takeNotifyDaily()` 拿到空串（热启动丢目标，冷启动因 `aboutToAppear` 晚于 `onCreate` 反而正常）。规则：**同一次拉起要写多个 AppStorage key 时，先写「参数 / 目标」，最后写触发消费的 key**（`stashNotifyDaily` 先、`stashNotifySheet` 后）。
+- **`Scroll` 内容不足一屏默认垂直居中**：`ThemePage` 的列表 / 详情 `Scroll` 不设 `.align()` 时内容悬在屏幕中间，补 `.align(Alignment.TopStart)` 才贴顶。
+- **卡片 UI 是独立编译单元**：第二张卡 `DailyQuoteCard` 同样只能 `$r('app.color.*')` + `@LocalStorageProp`；一个 `EntryFormAbility` 可同时服务多张卡——`refresh` 里把两套字段（`heading/line1..undone` 与 `daily*`）都塞进同一个 `formBindingData`，各自的卡只读自己的 key。`form_config.json` 追加一项即可，`pack.info` 的 `forms` 会列出两张。
+- **hvigor 命令行必须注入 `DEVECO_SDK_HOME` / `DEVECO_HOME`**（见 3.1 附注）：直接 `node hvigorw.js` 不报错也不更新 HAP，会让人误以为「改了代码没生效」而反复盲改（本轮为此多绕了 4 次装机）。**判断编译是否真跑过**：看命令末尾有没有 `BUILD SUCCESSFUL` 和 `tasks in total: N executed`；只看退出码会被空输出骗过。
+- **验证桌面卡片点击链路不用真放卡片**：`hdc shell aa start -b com.libliam.jianyi -a EntryAbility --ps sheet daily --ps dailyKind excerpt --ps dailyId x` 可模拟 `FormLink` 带来的 Want；`entry` 分支传任意 id 能看到落到详情页（不存在的 id 显示「这条摘录已经不在了」）。真机桌面「手动添加卡片 → 显示 / 刷新 / 点击」已由用户在 2026-12-30 亲自确认可用（卡片已添加到桌面、点击正常）。
+- **1.1.0 发版收尾**：`assembleApp --mode project` 产出 `build/outputs/default/harmonyJianyi-default-unsigned.app`；上传 AGC 选云重签；`上架素材/1.1.0版本更新说明.md` 已写（含逐条对照与提交前自检）；商店截图已按 1.1.0 重拍（2026 年 12 月 30 日，清机灌演示数据，6 张 1080×1920 PNG，原图备份在 `上架素材/应用截图-真机/`）；设置页调整顺序后 `06_settings.png` 又重拍过一次（提醒在最前）。截图后已装回干净正式调试包（无演示数据）。
+- **正文丢失点书即可重新导入（2026-12-30）**：书架卡片文案「正文已丢失 · 点此重新导入」；`ReaderView.openBook` 发现 `missingIds` 含该书时不进阅读页，改走 `BookImport.reimportBookFile(ctx, bookId)` → `BookRepo.replaceBookFile`：同一本电子书复制进沙箱后覆盖 `title/author/file_path/format/total_pages`，**沿用原 id**，进度 / 阅读目的 / 合上时间 / 摘录的关联全部保留；新书章节数少于旧 `last_chapter` 时章节位置收回 0；导入成功直接进阅读页，取消/失败在书架底线给提示。书架总数不变、进度仍在 = 验证通过（用 Seed 的 4 本无正文示例书 + testbook.epub 实测：4 本 → 仍 4 本，卡名换成解析出的书名，进阅读页成功）。
+- **设置页分区顺序**：提醒（每晚回顾提醒 / 回顾时刻）调到最前 → 显示 → 隐私 → 数据。

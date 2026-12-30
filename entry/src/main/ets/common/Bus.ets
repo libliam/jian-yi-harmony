@@ -28,6 +28,8 @@ export const PLAN_DATE_KEY: string = 'uiPlanDate';
 export const THINK_VIEW_KEY: string = 'uiThinkView';
 /** 语录页是否停在「摘录」入口（今日页点旧摘录时直接切过去） */
 export const QUOTE_EXCERPT_KEY: string = 'uiQuoteExcerpt';
+/** 外部入口（桌面「今日一句」卡片）要打开哪条语录：写 id 后切到语录页，语录页消费并清空 */
+export const QUOTE_PENDING_KEY: string = 'uiQuotePending';
 /**
  * 从摘录跳回原文的锚点，值为 "bookId|chapter|paraIndex"。
  * 拼成字符串而不是塞对象：AppStorage 存对象要额外处理序列化，
@@ -45,6 +47,8 @@ export const CATALOG_CURRENT_KEY: string = 'uiCatalogCurrent';
  */
 export const CATALOG_JUMP_SPINE_KEY: string = 'uiCatalogJumpSpine';
 export const CATALOG_JUMP_DOM_KEY: string = 'uiCatalogJumpDom';
+/** 主题聚合页参数：空串 = 主题列表，主题 id = 该主题下的句子；不清空是为了 pop 动画不闪白 */
+export const THEME_KEY: string = 'uiThemeKey';
 
 /**
  * 页面栈入口。
@@ -95,8 +99,10 @@ export function ensureUiState(): void {
   AppStorage.setOrCreate<number>(CATALOG_CURRENT_KEY, 0);
   AppStorage.setOrCreate<number>(CATALOG_JUMP_SPINE_KEY, -1);
   AppStorage.setOrCreate<string>(CATALOG_JUMP_DOM_KEY, '');
+  AppStorage.setOrCreate<string>(THEME_KEY, '');
   AppStorage.setOrCreate<string>(THINK_VIEW_KEY, 'open');
   AppStorage.setOrCreate<boolean>(QUOTE_EXCERPT_KEY, false);
+  AppStorage.setOrCreate<string>(QUOTE_PENDING_KEY, '');
 }
 
 export function bumpRevision(): void {
@@ -129,6 +135,16 @@ export function setThinkView(view: string): void {
 /** 点旧摘录：切到语录页并停在摘录入口 */
 export function openQuoteExcerpts(): void {
   AppStorage.setOrCreate<boolean>(QUOTE_EXCERPT_KEY, true);
+  switchTab(1);
+}
+
+/**
+ * 外部入口（桌面「今日一句」卡片）点某条语录：写待打开 id 并切到语录页，
+ * 由语录页挂载或监听标记后 push 详情；不在 Index 里直接 push 是为了避开
+ * 「先 returnToHome 再 push」的页面栈时序。
+ */
+export function openQuoteFromOutside(id: string): void {
+  AppStorage.setOrCreate<string>(QUOTE_PENDING_KEY, id);
   switchTab(1);
 }
 
@@ -242,6 +258,18 @@ export function openBookCatalog(bookId: string, currentChapter: number): void {
 export function setCatalogJump(spineIndex: number, domPos: string): void {
   AppStorage.setOrCreate<number>(CATALOG_JUMP_SPINE_KEY, spineIndex);
   AppStorage.setOrCreate<string>(CATALOG_JUMP_DOM_KEY, domPos);
+}
+
+/** 主题聚合页（列表）：由语录页 / 搜索页进入，独立页面压入系统页面栈 */
+export function openThemes(): void {
+  AppStorage.setOrCreate<string>(THEME_KEY, '');
+  pushPage('pages/ThemePage');
+}
+
+/** 某个主题下的句子：从主题列表再压一层 ThemePage，系统返回自然回列表 */
+export function openTheme(id: string): void {
+  AppStorage.setOrCreate<string>(THEME_KEY, id);
+  pushPage('pages/ThemePage');
 }
 
 export function openQuote(id: string): void {

@@ -319,7 +319,7 @@ struct ReaderPage {
       }
       // 正文是导入时复制到应用沙箱的；卸载重装 / 清除数据会删掉它，备份 JSON 也不含正文
       if (!bookFileExists(this.book)) {
-        this.loadError = '这本书的正文文件已经不在这台设备上了（卸载重装或清除数据会删掉导入的电子书）。请到书架重新导入这本书。';
+        this.loadError = '这本书的正文文件已经不在这台设备上了（卸载重装或清除数据会删掉导入的电子书）。回到书架点一下这本书，选一次电子书重新导入，进度和摘录都会接着用。';
         return;
       }
       this.handler = await handlerFor(this.book);

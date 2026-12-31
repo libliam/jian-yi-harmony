@@ -10,6 +10,8 @@
  */
 
 import { common } from '@kit.AbilityKit';
+import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
+import { privacyManager } from '@kit.AppGalleryKit';
 import { display, promptAction, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { initDb } from '../db/JianYiDb';
@@ -47,6 +49,28 @@ const TABS: TabItem[] = [
   { mark: '划', label: '计划' }
 ];
 
+/** 系统标准化隐私弹窗签署结果的公共事件（AGC 隐私托管） */
+const PRIVACY_STATE_EVENT: string = 'usual.event.PRIVACY_STATE_CHANGED';
+
+/**
+ * 隐私声明（AGC 托管）是否已同意。全新安装时系统会先弹标准化隐私弹窗，
+ * 未同意前不能弹自己的引导（会被盖住，而且白白用掉 prompted 标记）。
+ * 未接入托管服务（调试包 / 未上架版本抛 1006700003）或查询失败时按可用处理，保持原有行为。
+ */
+function privacyAgreed(): boolean {
+  try {
+    const list: privacyManager.AppPrivacyResult[] = privacyManager.getAppPrivacyResult();
+    for (const item of list) {
+      if (item.type === privacyManager.AppPrivacyType.PRIVACY_AGREEMENT) {
+        return item.result === privacyManager.AppPrivacyResultType.FULL_MODE_AGREED;
+      }
+    }
+    return true;
+  } catch (err) {
+    return true;
+  }
+}
+
 @Entry
 @Component
 struct Index {
@@ -61,6 +85,9 @@ struct Index {
   /** 宽屏版心两侧留白（vp）：让悬浮「＋」贴着版心右缘，而不是贴到屏幕边 */
   @State sideMargin: number = 0;
   private lastBackAt: number = 0;
+  /** 等待隐私声明同意后再弹空库恢复引导：订阅与待办标记 */
+  private privacySubscriber: commonEventManager.CommonEventSubscriber | undefined = undefined;
+  private privacyPending: boolean = false;
 
   private tabH(): number {
     // 横屏 52vp：上 8vp 呼吸位（离顶部分隔线不挤）+ 内容 + 下 14vp 手势避让
@@ -161,6 +188,14 @@ struct Index {
 
   /** 重装后空库引导一次：先探测 API 24 保留的持久化授权，命中则免重选直接恢复 */
   private async maybePromptRestore(context: common.Context): Promise<void> {
+    // 系统隐私弹窗还没同意：先挂个等待，同意后再走恢复引导（AGENTS.md 11 节撞车教训）
+    if (!privacyAgreed()) {
+      this.privacyPending = true;
+      this.watchPrivacyForRestore(context);
+      return;
+    }
+    this.privacyPending = false;
+    this.stopPrivacyWatch();
     let recovered: boolean = false;
     try {
       recovered = await tryRecoverPreservedUri(context);
@@ -207,6 +242,48 @@ struct Index {
     }
   }
 
+  /** 订阅隐私签署结果事件；用户同意系统隐私弹窗后再补弹恢复引导 */
+  private watchPrivacyForRestore(context: common.Context): void {
+    if (this.privacySubscriber !== undefined) {
+      return;
+    }
+    try {
+      const info: commonEventManager.CommonEventSubscribeInfo = { events: [PRIVACY_STATE_EVENT] };
+      commonEventManager.createSubscriber(info)
+        .then((sub: commonEventManager.CommonEventSubscriber): void => {
+          this.privacySubscriber = sub;
+          commonEventManager.subscribe(sub, (err: BusinessError, data: commonEventManager.CommonEventData): void => {
+            if (!privacyAgreed()) {
+              return;
+            }
+            this.stopPrivacyWatch();
+            if (this.privacyPending) {
+              this.maybePromptRestore(context).catch((): void => {
+              });
+            }
+          });
+        })
+        .catch((): void => {
+        });
+    } catch (err) {
+      // 订阅失败不阻断启动
+    }
+  }
+
+  private stopPrivacyWatch(): void {
+    const sub: commonEventManager.CommonEventSubscriber | undefined = this.privacySubscriber;
+    if (sub === undefined) {
+      return;
+    }
+    this.privacySubscriber = undefined;
+    try {
+      commonEventManager.unsubscribe(sub, (): void => {
+      });
+    } catch (err) {
+      // 忽略取消失败
+    }
+  }
+
   /** 应用已在前台时点通知，Want 经 onNewWant 落到 uiNotifySheet，由 @Watch 接住 */
   onNotify(): void {
     this.consumeNotify();
@@ -225,6 +302,11 @@ struct Index {
     returnToHome();
     if (sheet === 'daily') {
       this.openDailyFromWidget();
+      return;
+    }
+    if (sheet === 'go_today' || sheet === 'go_reader') {
+      // 小艺搜索「功能一步达」：只切到对应主 tab，不弹录入弹层
+      switchTab(sheet === 'go_reader' ? 3 : 0);
       return;
     }
     switchTab(tabForNotifySheet(sheet));
@@ -254,6 +336,7 @@ struct Index {
    * 并从后台 / 桌面回到前台时重拉一次数据，各视图用 @Watch('dbRevision') 刷新。
    */
   aboutToDisappear(): void {
+    this.stopPrivacyWatch();
     try {
       this.win?.off('windowSizeChange', this.onWinResize);
     } catch (err) {
@@ -269,6 +352,11 @@ struct Index {
       // unlock() 已在认证成功时清掉标记，所以解锁 pop 回来不会再压。
       if (isLocked()) {
         openLock();
+      }
+      // 等隐私同意后再弹恢复引导：事件可能漏接，回前台时补一次
+      if (this.privacyPending) {
+        this.maybePromptRestore(getContext(this) as common.Context).catch((): void => {
+        });
       }
     }
   }

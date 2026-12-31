@@ -25,6 +25,7 @@ import {
   cancelHabitReminder, cancelEventReminder, cancelPlanRuleReminders
 } from './BizReminder';
 import { HabitPeriod, PlanRuleType } from '../db/Models';
+import { refreshWidgets } from './WidgetBridge';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'DataImport';
@@ -347,6 +348,9 @@ async function resyncReminders(context: common.Context): Promise<void> {
   } catch (err) {
     hilog.warn(DOMAIN, TAG, 'syncTodoSummaryReminder failed: %{public}s', JSON.stringify(err));
   }
+  // 恢复后桌面卡片跟着换成新数据
+  refreshWidgets(context).catch((): void => {
+  });
   try {
     const habits: relationalStore.ResultSet =
       await db().querySql('SELECT id, name, period, remind_at FROM habit WHERE deleted_at IS NULL AND archived = 0');

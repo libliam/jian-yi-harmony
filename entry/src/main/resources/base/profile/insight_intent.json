@@ -1,0 +1,93 @@
+{
+  "insightIntents": [
+    {
+      "intentName": "JumpFunctionPage",
+      "domain": "ToolsDomain",
+      "intentVersion": "1.0.1",
+      "srcEntry": "./ets/insightintents/JianYiIntentExecutor.ets",
+      "uiAbility": {
+        "ability": "EntryAbility",
+        "executeMode": [
+          "foreground"
+        ]
+      },
+      "inputParams": [
+        {
+          "properties": {
+            "pageId": {
+              "type": "string",
+              "enum": [
+                {
+                  "value": "quote",
+                  "displayName": "记一句",
+                  "keywords": [
+                    "记一句",
+                    "记一句话",
+                    "记个句子",
+                    "收藏句子"
+                  ],
+                  "displayDescription": "记下一句值得记住的话"
+                },
+                {
+                  "value": "task",
+                  "displayName": "加待办",
+                  "keywords": [
+                    "加待办",
+                    "待办",
+                    "记个待办",
+                    "加件事"
+                  ],
+                  "displayDescription": "加一件今天或以后要做的事"
+                },
+                {
+                  "value": "think",
+                  "displayName": "存个想法",
+                  "keywords": [
+                    "待思",
+                    "记个想法",
+                    "存个想法",
+                    "记想法"
+                  ],
+                  "displayDescription": "把还没想明白的念头先存起来"
+                },
+                {
+                  "value": "growth",
+                  "displayName": "记微光",
+                  "keywords": [
+                    "记微光",
+                    "记一笔",
+                    "微光",
+                    "记件小事"
+                  ],
+                  "displayDescription": "记下一件今天发生的小事"
+                },
+                {
+                  "value": "today",
+                  "displayName": "看今天",
+                  "keywords": [
+                    "看今天",
+                    "今日",
+                    "今天",
+                    "首页"
+                  ],
+                  "displayDescription": "打开今天的页面，看看待办与旧句"
+                },
+                {
+                  "value": "reader",
+                  "displayName": "打开书架",
+                  "keywords": [
+                    "书架",
+                    "读会儿书",
+                    "看书",
+                    "阅读"
+                  ],
+                  "displayDescription": "打开书架，接着读手里的书"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -11,6 +11,7 @@ import { listTodos, setTodoDone, removeTodo, countTodos, TodoStat } from '../db/
 import { listThoughts, bumpThought, removeThought, reopenThought } from '../db/ThoughtRepo';
 import { bumpRevision, setTodoPane, openSheet, openEdit } from '../common/Bus';
 import { syncTodoSummaryReminder } from '../common/BizReminder';
+import { refreshWidgets } from '../common/WidgetBridge';
 import { C, S, SERIF, SANS, priorityColor, priorityLabel } from '../common/Theme';
 import { dueLabel, isOverdue, formatShortDate } from '../common/DateUtil';
 import { PageHead, EmptyState } from './Parts';
@@ -139,6 +140,8 @@ export struct TodoView {
     await setTodoDone(item.id, item.done === 0);
     bumpRevision();
     await this.load();
+    refreshWidgets(getContext(this) as common.Context).catch(() => {
+    });
     if (item.bucket === TodoBucket.Today) {
       // 勾完 / 取消勾选都重算汇总提醒（清空自动取消）；通知失败不阻断写库
       syncTodoSummaryReminder(getContext(this) as common.Context).catch(() => {
@@ -771,6 +774,8 @@ export struct TodoView {
     await removeTodo(item.id);
     bumpRevision();
     await this.load();
+    refreshWidgets(getContext(this) as common.Context).catch(() => {
+    });
     if (item.bucket === TodoBucket.Today) {
       // 删了今日待办，汇总提醒重算；通知失败不阻断写库
       syncTodoSummaryReminder(getContext(this) as common.Context).catch(() => {

@@ -845,3 +845,22 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 - **1.1.0 发版收尾**：`assembleApp --mode project` 产出 `build/outputs/default/harmonyJianyi-default-unsigned.app`；上传 AGC 选云重签；`上架素材/1.1.0版本更新说明.md` 已写（含逐条对照与提交前自检）；商店截图已按 1.1.0 重拍（2026 年 12 月 30 日，清机灌演示数据，6 张 1080×1920 PNG，原图备份在 `上架素材/应用截图-真机/`）；设置页调整顺序后 `06_settings.png` 又重拍过一次（提醒在最前）。截图后已装回干净正式调试包（无演示数据）。
 - **正文丢失点书即可重新导入（2026-12-30）**：书架卡片文案「正文已丢失 · 点此重新导入」；`ReaderView.openBook` 发现 `missingIds` 含该书时不进阅读页，改走 `BookImport.reimportBookFile(ctx, bookId)` → `BookRepo.replaceBookFile`：同一本电子书复制进沙箱后覆盖 `title/author/file_path/format/total_pages`，**沿用原 id**，进度 / 阅读目的 / 合上时间 / 摘录的关联全部保留；新书章节数少于旧 `last_chapter` 时章节位置收回 0；导入成功直接进阅读页，取消/失败在书架底线给提示。书架总数不变、进度仍在 = 验证通过（用 Seed 的 4 本无正文示例书 + testbook.epub 实测：4 本 → 仍 4 本，卡名换成解析出的书名，进阅读页成功）。
 - **设置页分区顺序**：提醒（每晚回顾提醒 / 回顾时刻）调到最前 → 显示 → 隐私 → 数据。
+
+### 3.47 主进程主动刷新桌面卡片（2026-12-31 真机）
+
+- 卡片 formId 只有 FormExtensionAbility 拿得到（`onAddForm` / `onUpdateForm` / `onRemoveForm`）。要主进程写库后主动 `formProvider.updateForm`，得先把 formId 落盘：`common/WidgetBridge.ets` 存 Preferences `jianyi_widget.form_ids`（`rememberWidgetForm` / `forgetWidgetForm`），`refreshWidgets(context)` 读表 + `common/WidgetData.ets` 的 `loadWidgetData` 推给全部卡片。
+- 注册时机：`onAddForm` 登记；`onUpdateForm` 也补登记（老卡片不会重走 onAddForm 时兜底）；`onRemoveForm` 清掉；`updateForm` 失败（卡片已删）也顺手剔除失效 id。App 覆盖安装后系统会重新触发一次 `onAddForm`，实测 formId 不变。
+- 调用点：`QuickSheet` 新增 / 编辑待办、`TodoView` 勾选 / 删除、`DataImport.resyncReminders`（恢复后）。卡片内勾选的 `EntryFormAbility.checkTodo` 也改走 `refreshWidgets`（同款卡片多张一起刷新）。
+- 数据装配抽到 `common/WidgetData.ets` 与卡片提供方共用，避免两边各算一套「今日前三件事 + 今日一句」。
+- 真机验证：App 里新建待办 → 回桌面卡片立即出现新条目；卡片勾选后立即变「今天都清完了」。
+
+### 3.48 隐私托管弹窗与空库恢复引导的时序（2026-12-31，代码就绪未真机复现）
+
+- 全新安装时系统先弹 AGC 托管的标准化隐私弹窗；应用自己的 `showAlertDialog` 恢复引导会被盖住，还会提前写掉 `restore_prompted`。别在 `aboutToAppear` 就直接弹。
+- 查询接口：`privacyManager.getAppPrivacyResult()`（`@kit.AppGalleryKit`），找 `type === AppPrivacyType.PRIVACY_AGREEMENT` 的记录，`result === AppPrivacyResultType.FULL_MODE_AGREED` 才算已同意；抛错（1006700003 未接入托管服务 / 调试包）按已同意处理。事件：`commonEventManager` 订阅 `usual.event.PRIVACY_STATE_CHANGED`（`subscribe` 回调式返回 void，链不上 `.catch`）。`Index.consumeNotify` 新增 `go_today` / `go_reader` 两个只切 tab 的目标值。
+
+### 3.49 意图框架「功能搜索 / 功能一步达」（2026-12-31，代码就绪待平台注册）
+
+- `resources/base/profile/insight_intent.json` 注册 `JumpFunctionPage`（`ToolsDomain`，`1.0.1`，`executeMode: ["foreground"]`），`inputParams[0].properties.pageId.enum` 每个功能给 `value / displayName / keywords(≤5) / displayDescription`（icon 可省）。全工程只能有一个 `insight_intent.json`。
+- 执行器 `ets/insightintents/JianYiIntentExecutor.ets` 继承 `InsightIntentExecutor`，重写 `onExecuteInUIAbilityForegroundMode(name, param, pageLoader)`；**不要调 `pageLoader.loadContent`**（EntryAbility 的 `onWindowStageCreate` 已经加载 `pages/Index`，同 Ability 重复 loadContent 会被拒），改为写 `NotifyLaunch.stashNotifySheet(target)` 复用通知直达通道。回调返回 `insightIntent.ExecuteResult` 时 ArkTS 严格模式要求 `result: Record<string, Object>` 有显式类型，不能直接内联字面量。
+- 真机小艺搜索实测（2026-12-31）：搜「记一句」/「简忆」只有简忆 App 与两张桌面卡片，没有功能入口。要生效须：上架含声明的版本后在「小艺开放平台 → 资源库 → 意图框架」完善草稿并提交审核；调试期验证还要申请「技能调用方案」并开「开发者选项 → 意图框架调试」。

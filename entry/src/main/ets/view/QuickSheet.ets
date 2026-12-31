@@ -31,6 +31,7 @@ import {
   bumpRevision, closeSheet, openSheet, setTodoPane, setThinkView, switchTab, setQuoteChip, TAB_KEY
 } from '../common/Bus';
 import { takeShareText, SharedText } from '../common/NotifyLaunch';
+import { refreshWidgets } from '../common/WidgetBridge';
 import { FRAMEWORKS, FrameworkDef, frameworkOf, buildFrameworkNote } from '../common/Frameworks';
 import { C, S, SERIF, MOOD_LABELS } from '../common/Theme';
 import { today, atToday, atDay } from '../common/DateUtil';
@@ -430,6 +431,8 @@ export struct QuickSheet {
       }
       // 今天的待办截止时间由滚轮选，长期清单不设截止时间
       await addTodo(text, b, p, b === TodoBucket.Today ? atToday(this.taskDueHour, this.taskDueMinute) : null, null);
+      refreshWidgets(getContext(this) as common.Context).catch(() => {
+      });
       if (b === TodoBucket.Today) {
         // 汇总提醒随数据走（最迫近时刻 + 剩余数量）；通知失败不阻断写库，见 BizReminder 头注释
         syncTodoSummaryReminder(getContext(this) as common.Context).catch(() => {
@@ -545,6 +548,8 @@ export struct QuickSheet {
       }
       await updateTodo(this.editId, text, b, p,
         b === TodoBucket.Today ? atToday(this.taskDueHour, this.taskDueMinute) : null);
+      refreshWidgets(context).catch(() => {
+      });
       syncTodoSummaryReminder(context).catch(() => {
       });
       if (b === TodoBucket.Later) {

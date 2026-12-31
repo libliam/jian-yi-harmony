@@ -24,6 +24,7 @@ import {
 import { takeNotifySheet, tabForNotifySheet, takeNotifyDaily } from '../common/NotifyLaunch';
 import { isLockEnabled, isLocked, lock, repairLegacyLock, repairStuckLock } from '../common/AppLock';
 import { openLock } from '../common/Bus';
+import { runBookMaintenance } from '../common/BookImport';
 import { C, S, SERIF } from '../common/Theme';
 import {
   shouldPromptRestore, markRestorePrompted, restoreFromAutoBackupZip, restoreFromPreservedZip,
@@ -181,6 +182,12 @@ struct Index {
       this.consumeNotify();
       // 卸载重装后的空库：只提示一次，引导选自动备份包恢复
       this.maybePromptRestore(context).catch(() => {});
+      // 书架维护（后台、不阻塞启动）：清掉早期重复导入留下的空壳副本 + 给缺作者的 EPUB 补作者
+      runBookMaintenance(context).then((changed: boolean) => {
+        if (changed) {
+          bumpRevision();
+        }
+      }).catch(() => {});
     } catch (err) {
       this.error = '数据库没能打开。请确认设备存储可用后重新进入。';
     }

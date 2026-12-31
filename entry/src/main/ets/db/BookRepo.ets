@@ -155,6 +155,16 @@ export async function setBookPurpose(bookId: string, purpose: string | null): Pr
   await db().update(row, predicates);
 }
 
+/** 补作者：只动 author（不改 updated_at，避免打乱书架按最近更新的排序） */
+export async function updateBookAuthor(bookId: string, author: string): Promise<void> {
+  const row: relationalStore.ValuesBucket = {
+    'author': author
+  };
+  const predicates = new relationalStore.RdbPredicates(TABLE);
+  predicates.equalTo('id', bookId).isNull('deleted_at');
+  await db().update(row, predicates);
+}
+
 /**
  * 重新导入补正文：同一条书架记录换上新的正文文件与元信息。
  * 只动文件与书目信息，保留 id、阅读进度、阅读目的、合上时间与摘录的关联；

@@ -870,3 +870,19 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 - `CompleteResponse.type`：0 = 合成完毕（此时音频刚开始/还在播），1 = 播放完毕。**只能在 type === 1 时清「正在朗读」状态**，否则按钮提前回落、再点会排队叠出第二条语音。
 - 引擎单例复用（`common/Tts.ets`），`online: 1` 就是离线模式（不是联网）；正在朗读的条目 id 放 AppStorage `ttsSpeakingId`，列表卡片与详情页共用。退后台（EntryAbility.onBackground）要 `stopSpeak()`，销毁时 `releaseTts()`。
 - 分享单条文本用 `systemShare.ShareController`（`general.text`，`SelectionMode.SINGLE`），封装在 `common/ShareUtil.ets`，取消 / 异常只记日志。
+
+### 3.51 书架内搜索（2026-12-31 真机）
+
+- 位置 `view/ReaderView.ets`：有书时书架标题下放 `TextInput`（`C.paper2` 底），按书名 / 作者 `trim().toLowerCase()` 字面包含过滤；`hasQuery()` 时收起「继续阅读」和「读完了」两张顶部卡，让结果露出来；计数变 `N / M 本`，空结果给「清空搜索」。
+- 封面颜色用 `coverOf(b)` 按书在原始 `books` 里的索引取，过滤后不跳色。视图在 `Index` 是条件渲染（切 tab 重建），query 自动清空；从书返回书架时搜索词保持。
+- 实测导入的三本 EPUB 作者元数据均为空（界面显示佚名），作者匹配分支未在真机走通。
+
+### 3.52 EPUB 作者解析与重复导入去重（2026-12-31 真机）
+
+- **作者全是佚名的根因**：`bookParser` 的 `handler.getBookInfo().bookCreator` 对实机导入的 5 本 EPUB（calibre / Sigil / Z-Library 生成，OPF 里 `<dc:creator opf:role="aut">`）全部返回空。兜底自己读：`zlib.decompressFile` **要求源文件 .zip 后缀**（先 `copyFileSync` 成 `cacheDir/epub_meta/in.zip`）整本解到 `out/` → 读 `META-INF/container.xml` 的 `full-path` → 读 OPF 里第一个 `<dc:creator>`（解 5 个常见 XML 实体）；任何一步失败返回 null，不阻断导入。读完 `removeTree` 清理临时目录。
+- **重复导入去重**（`common/BookImport.ets` 的 `importLocalBook`）：`findSameBook(title, author)` —— `title` 归一化全等且作者相同或任一为空（兼容旧记录没有作者）；命中不新增，`replaceBookFile` 把新正文换到原记录（进度 / 阅读目的 / 合上 / 摘录都保留）并补上作者，`dropOldFile` 删旧沙箱文件；`ImportResult.existing` 让书架提示「《x》已经在书架里了，已更新正文」。
+- **启动后台维护** `runBookMaintenance(context)`（Index ready 后 fire-and-forget，变更则 `bumpRevision`）：
+  - `dedupeDuplicateBooks`：同名同本只保留一条代表（有阅读痕迹优先，其次 updated_at 新），被淘汰副本**只在空壳**（percent / lastChapter / lastOffset 全 0、无目的、未合上）时才软删 + 删文件；有痕迹的副本不自动删。
+  - `backfillMissingAuthors`：author 为空、格式 EPUB、正文在的书 → 解析 OPF 补 author；`BookRepo.updateBookAuthor` **不动 updated_at**（不改变书架排序）；试过没解析出的 book id 记在 Preferences `jianyi_meta.book_author_checked`，避免每次启动都解压整本。
+- **踩坑**：`ReaderView.coverOf` 用 `this.books.indexOf(b)` 在 ForEach 里匹配不到（引用不同 → 全部返回 -1），封面全变成同一种颜色；改成按 `b.id` 查下标。作者字符串可能带译者较长，卡片上加 `maxLines(2)` + 省略。
+- 真机验证：6 本（含手动误导入的《最重要的事，只有一件》×2）重启后变 5 本，空壳副本被清；5 本作者全部自动补上（马伯庸 / 爱默生·艾格里奇 / （美）凯勒 / 毛泽东 / （日）岸见一郎、（日）古贺史健 著；渠海霞 译）；再导入《最重要的事，只有一件》提示已存在、书架仍 5 本。

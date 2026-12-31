@@ -37,6 +37,8 @@ export struct ReaderView {
   @State bookMenuShown: boolean = false;
   @State bookMenuX: number = 0;
   @State bookMenuY: number = 0;
+  /** 书架内搜索：按书名 / 作者即时过滤，不落库、不离开本页 */
+  @State query: string = '';
 
   async aboutToAppear(): Promise<void> {
     await this.load();
@@ -146,6 +148,39 @@ export struct ReaderView {
 
   private coverColor(index: number): string {
     return COVERS[index % COVERS.length];
+  }
+
+  private hasQuery(): boolean {
+    return this.query.trim().length > 0;
+  }
+
+  /** 当前关键字下的书（空关键字 = 全部）；按书名 / 作者做大小写不敏感的字面包含匹配 */
+  private filteredBooks(): BookRow[] {
+    const q: string = this.query.trim().toLowerCase();
+    if (q.length === 0) {
+      return this.books;
+    }
+    const out: BookRow[] = [];
+    for (const b of this.books) {
+      const title: string = b.title.toLowerCase();
+      const author: string = b.author === null ? '' : b.author.toLowerCase();
+      if (title.indexOf(q) >= 0 || author.indexOf(q) >= 0) {
+        out.push(b);
+      }
+    }
+    return out;
+  }
+
+  /** 搜索后仍按书在书架里的原始位置取封面颜色，过滤时颜色不跳（按 id 查，别用 indexOf 比对象引用） */
+  private coverOf(b: BookRow): string {
+    let at: number = -1;
+    for (let k: number = 0; k < this.books.length; k++) {
+      if (this.books[k].id === b.id) {
+        at = k;
+        break;
+      }
+    }
+    return this.coverColor((at < 0 ? 0 : at) + 1);
   }
 
   private percentText(b: BookRow): string {
@@ -264,7 +299,9 @@ export struct ReaderView {
         this.hint = '没有导入书，或这本的格式暂时读不了（支持 epub / txt / pdf / mobi）。';
         return;
       }
-      this.hint = `已加入书架：《${result.title}》`;
+      this.hint = result.existing
+        ? `《${result.title}》已经在书架里了，已更新正文`
+        : `已加入书架：《${result.title}》`;
       bumpRevision();
       await this.load();
     } catch (err) {
@@ -354,8 +391,11 @@ export struct ReaderView {
 
       Scroll() {
         Column() {
-          this.readingCard()
-          this.pendingCloseCard()
+          // 搜索书架时把「继续阅读」与「读完了」收起来，先让结果露出来
+          if (!this.hasQuery()) {
+            this.readingCard()
+            this.pendingCloseCard()
+          }
 
           Row() {
             Text('我的书架')
@@ -364,12 +404,48 @@ export struct ReaderView {
               .fontColor(C.ink2)
               .letterSpacing(2)
             Blank()
-            Text(`${this.books.length} 本`)
+            Text(this.hasQuery() ? `${this.filteredBooks().length} / ${this.books.length} 本` : `${this.books.length} 本`)
               .fontSize(10.5)
               .fontColor(C.ink3)
           }
           .width('100%')
           .margin({ bottom: 14 })
+
+          if (this.books.length > 0) {
+            // 书架内搜索：只过滤当前书架，不走全局搜索页
+            Row() {
+              Text('搜')
+                .fontSize(12)
+                .fontColor(C.ink3)
+                .margin({ right: 9 })
+              TextInput({ placeholder: '搜书名 / 作者', text: this.query })
+                .layoutWeight(1)
+                .height(26)
+                .fontSize(12.5)
+                .fontColor(C.ink)
+                .placeholderColor(C.ink3)
+                .backgroundColor(C.paper2)
+                .padding({ left: 0, right: 0, top: 0, bottom: 0 })
+                .onChange((value: string) => {
+                  this.query = value;
+                })
+              if (this.query.length > 0) {
+                Text('×')
+                  .fontSize(16)
+                  .fontColor(C.ink3)
+                  .padding({ left: 8, right: 2, top: 4, bottom: 4 })
+                  .onClick(() => {
+                    this.query = '';
+                  })
+              }
+            }
+            .width('100%')
+            .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+            .borderRadius(S.smallRadius)
+            .backgroundColor(C.paper2)
+            .margin({ bottom: 16 })
+            .alignItems(VerticalAlign.Center)
+          }
 
           if (this.books.length === 0) {
             Column() {
@@ -390,9 +466,34 @@ export struct ReaderView {
             }
             .width('100%')
             .padding({ top: 30, bottom: 30 })
+          } else if (this.filteredBooks().length === 0) {
+            Column() {
+              Text('没找到')
+                .fontSize(12)
+                .fontColor(C.ink3)
+              Text(`书架上没有和「${this.query.trim()}」有关的书。`)
+                .fontSize(11.5)
+                .lineHeight(22)
+                .fontColor(C.ink3)
+                .textAlign(TextAlign.Center)
+                .margin({ top: 10 })
+              Button('清空搜索')
+                .fontSize(11)
+                .fontColor(C.ink2)
+                .backgroundColor(C.paper)
+                .border({ width: 1, color: C.rule })
+                .borderRadius(S.pill)
+                .padding({ left: 18, right: 18, top: 9, bottom: 9 })
+                .margin({ top: 16 })
+                .onClick(() => {
+                  this.query = '';
+                })
+            }
+            .width('100%')
+            .padding({ top: 20, bottom: 24 })
           } else {
             Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
-              ForEach(this.books, (b: BookRow, index: number) => {
+              ForEach(this.filteredBooks(), (b: BookRow) => {
                 Row() {
                   Column() {
                     Text(b.title)
@@ -405,7 +506,7 @@ export struct ReaderView {
                   .width(52)
                   .height(74)
                   .borderRadius(3)
-                  .backgroundColor(this.coverColor(index + 1))
+                  .backgroundColor(this.coverOf(b))
                   .justifyContent(FlexAlign.Center)
 
                   Column() {
@@ -419,6 +520,8 @@ export struct ReaderView {
                     Text(b.author ? b.author : '佚名')
                       .fontSize(9.5)
                       .fontColor(C.ink3)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .margin({ top: 5 })
                     Text(this.percentText(b))
                       .fontSize(9.5)

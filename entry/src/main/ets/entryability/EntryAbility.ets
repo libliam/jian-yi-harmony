@@ -2,10 +2,12 @@ import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.Ab
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window, KeyboardAvoidMode } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { systemShare } from '@kit.ShareKit';
 import { initDb } from '../db/JianYiDb';
 import { C } from '../common/Theme';
 import {
-  sheetFromWant, stashNotifySheet, dailyKindFromWant, dailyIdFromWant, stashNotifyDaily
+  sheetFromWant, stashNotifySheet, dailyKindFromWant, dailyIdFromWant, stashNotifyDaily,
+  stashShareText
 } from '../common/NotifyLaunch';
 import { isLockEnabled, lock } from '../common/AppLock';
 import { syncOrientation } from '../common/ScreenOrient';
@@ -26,10 +28,36 @@ export default class EntryAbility extends UIAbility {
     stashNotifySheet(sheet);
   }
 
+  /** 系统分享直达：取文本与标题（作为来源），预填语录录入弹层 */
+  private consumeShareWant(want: Want): void {
+    if (want.action !== 'ohos.want.action.sendData') {
+      return;
+    }
+    systemShare.getSharedData(want).then((data: systemShare.SharedData) => {
+      const records: systemShare.SharedRecord[] = data.getRecords();
+      for (const record of records) {
+        const text: string = (record.content === undefined ? '' : record.content).trim();
+        if (text.length === 0) {
+          continue;
+        }
+        const title: string = record.title === undefined ? '' : record.title.trim();
+        const desc: string = record.description === undefined ? '' : record.description.trim();
+        // 分享文本未填 title 时系统会把 content 当 title，避免把正文重复填进「来源」
+        const source: string = title.length > 0 && title !== text ? title : desc;
+        stashShareText(text, source);
+        stashNotifySheet('quote');
+        break;
+      }
+    }).catch((err: BusinessError) => {
+      hilog.error(DOMAIN, 'testTag', 'Failed to getSharedData: %{public}s', JSON.stringify(err));
+    });
+  }
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
     // 点通知冷启动：先把目标录入类型暂存，Index 数据就绪后消费（见 NotifyLaunch.ets）
     this.consumeWant(want);
+    this.consumeShareWant(want);
     // 提前预热数据库连接。Index 里还会 await 一次，initDb 用同一个 Promise 保证只建表一次。
     initDb(this.context).catch(() => {
       hilog.error(DOMAIN, 'testTag', '%{public}s', 'Failed to init jianyi.db');
@@ -40,6 +68,7 @@ export default class EntryAbility extends UIAbility {
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onNewWant');
     this.consumeWant(want);
+    this.consumeShareWant(want);
   }
 
   onDestroy(): void {

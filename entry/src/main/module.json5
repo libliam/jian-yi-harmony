@@ -67,6 +67,19 @@
             "actions": [
               "ohos.want.action.home"
             ]
+          },
+          {
+            // 系统分享直达：别处选中文字 →「分享到简忆」直接成语录并带来源
+            "actions": [
+              "ohos.want.action.sendData"
+            ],
+            "uris": [
+              {
+                "scheme": "file",
+                "utd": "general.text",
+                "maxFileSupported": 1
+              }
+            ]
           }
         ],
         "metadata": [

@@ -169,6 +169,7 @@
 - **点击卡片/快捷方式都复用通知直达链路**：`FormLink({ action: 'router', abilityName: 'EntryAbility', params: { sheet: 'task' } })` 的 params 会透传到目标 `Want.parameters`；快捷方式 `shortcuts_config.json` 的 `wants[].parameters` 同理。两者带的 `sheet` 都被 `NotifyLaunch.sheetFromWant()` 解析 → `EntryAbility.onCreate/onNewWant` 暂存 → `Index` 消费打开录入弹层。白名单 sheet 值：`task`/`habit`/`event`/`growth`（提醒用）+ `quote`/`think`（图标快捷方式用，2026-12-25 补）。快捷方式现为 4 个：记一笔 / 加待办 / 记一句 / 存个想法。
 - **快捷方式配置**：`resources/base/profile/shortcuts_config.json`（顶层 `shortcuts[]`，每项 `shortcutId`/`label`/`icon`/`wants[]`；`icon` 必须 `$media:` 引用，`parameters` 值必须是字符串）。挂在 EntryAbility 下：`metadata.name = "ohos.ability.shortcuts"` / `resource = "$profile:shortcuts_config"`。
 - **卡片兼容性坑**：`Circle().fill()` 是 SDK 26+，工程兼容 SDK 24 会告警且旧机可能不显示；用通用属性 `Row().borderRadius().backgroundColor()` 画小圆点。`@Entry` 裸写（无 storage 参数）的告警是 ArkTS 卡片模板固有写法，框架自动注入 LocalStorage，可忽略。
+- **静态卡片只能用 FormLink（2026-12-31 踩坑）**：`form_config.json` 两张卡片都是 `"isDynamic": false`。静态卡片里 `onClick` / `postCardAction` **不生效**（点击会被桌面当成整卡点击），卡内点击一律用 `FormLink`：`action: 'router'` 拉起页面、`action: 'message'` + `params: { todoId }` 触发 `EntryFormAbility.onFormEvent`（实测系统投递的 message 为 `{"todoId":"...","params":{"todoId":"..."},"action":"message"}`，解析时兼容 `params` 内层与平铺两种）。今日卡片勾选圈即用 `FormLink(message)` 在卡片进程写库并 `updateForm` 刷新。
 - `hvigorw assembleHap` 已通过；**真机待验**：桌面能否添加「简忆·今日」卡片、数据是否刷新（今日待办三条 + 剩余件数）、点卡片直达待办录入、长按图标快捷方式「记一笔/加待办」是否弹出并直达。
 
 ### 3.14 电子书正文：Reader Kit 接入（2026-11-23）

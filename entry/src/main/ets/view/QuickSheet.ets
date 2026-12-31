@@ -30,6 +30,7 @@ import {
 import {
   bumpRevision, closeSheet, openSheet, setTodoPane, setThinkView, switchTab, setQuoteChip, TAB_KEY
 } from '../common/Bus';
+import { takeShareText, SharedText } from '../common/NotifyLaunch';
 import { FRAMEWORKS, FrameworkDef, frameworkOf, buildFrameworkNote } from '../common/Frameworks';
 import { C, S, SERIF, MOOD_LABELS } from '../common/Theme';
 import { today, atToday, atDay } from '../common/DateUtil';
@@ -310,6 +311,14 @@ export struct QuickSheet {
     this.ruleHasEnd = false;
     this.ruleStartDate = today();
     this.ruleEndDate = today();
+    // 系统分享直达：取走预填的文本与来源，只填语录表单（一次性消费）
+    const shared: SharedText = takeShareText();
+    if (this.sheetType === 'quote' && shared.text.length > 0) {
+      this.content = shared.text;
+      if (shared.source.length > 0) {
+        this.source = shared.source;
+      }
+    }
   }
 
   private pick(kind: string, value: string): void {

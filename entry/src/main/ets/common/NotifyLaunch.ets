@@ -19,6 +19,8 @@ import { reminderAgentManager } from '@kit.BackgroundTasksKit';
 export const NOTIFY_KEY: string = 'uiNotifySheet';
 /** 桌面「今日一句」卡片点进来的目标，存成 "kind|id"（kind: entry 语录 / excerpt 摘录） */
 export const DAILY_TARGET_KEY: string = 'uiNotifyDaily';
+/** 系统分享进来的文本与来源，存成 "text\u0001source"，由 QuickSheet 打开时取走预填 */
+export const SHARE_TEXT_KEY: string = 'uiShareText';
 
 const BUNDLE_NAME: string = 'com.libliam.jianyi';
 const ABILITY_NAME: string = 'EntryAbility';
@@ -103,6 +105,29 @@ export function takeNotifyDaily(): string {
   const got: string | undefined = AppStorage.get<string>(DAILY_TARGET_KEY);
   AppStorage.setOrCreate<string>(DAILY_TARGET_KEY, '');
   return got === undefined ? '' : got;
+}
+
+/** 系统分享带来的文本与来源 */
+export interface SharedText {
+  text: string;
+  source: string;
+}
+
+/** 暂存系统分享带来的文本与来源，等 QuickSheet 打开时预填 */
+export function stashShareText(text: string, source: string): void {
+  AppStorage.setOrCreate<string>(SHARE_TEXT_KEY, `${text}\u0001${source}`);
+}
+
+/** 取走并清空系统分享文本 */
+export function takeShareText(): SharedText {
+  const raw: string | undefined = AppStorage.get<string>(SHARE_TEXT_KEY);
+  AppStorage.setOrCreate<string>(SHARE_TEXT_KEY, '');
+  const s: string = raw === undefined ? '' : raw;
+  const sep: number = s.indexOf('\u0001');
+  if (sep < 0) {
+    return { text: s, source: '' };
+  }
+  return { text: s.substring(0, sep), source: s.substring(sep + 1) };
 }
 
 /** sheet → 主页 tab：语录 1、待办 2、计划 4、习惯 / 微光 / 默认 0（今日） */

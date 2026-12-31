@@ -864,3 +864,9 @@ $env:DEVECO_HOME = 'D:\Program Files\Huawei\DevEco Studio'
 - `resources/base/profile/insight_intent.json` 注册 `JumpFunctionPage`（`ToolsDomain`，`1.0.1`，`executeMode: ["foreground"]`），`inputParams[0].properties.pageId.enum` 每个功能给 `value / displayName / keywords(≤5) / displayDescription`（icon 可省）。全工程只能有一个 `insight_intent.json`。
 - 执行器 `ets/insightintents/JianYiIntentExecutor.ets` 继承 `InsightIntentExecutor`，重写 `onExecuteInUIAbilityForegroundMode(name, param, pageLoader)`；**不要调 `pageLoader.loadContent`**（EntryAbility 的 `onWindowStageCreate` 已经加载 `pages/Index`，同 Ability 重复 loadContent 会被拒），改为写 `NotifyLaunch.stashNotifySheet(target)` 复用通知直达通道。回调返回 `insightIntent.ExecuteResult` 时 ArkTS 严格模式要求 `result: Record<string, Object>` 有显式类型，不能直接内联字面量。
 - 真机小艺搜索实测（2026-12-31）：搜「记一句」/「简忆」只有简忆 App 与两张桌面卡片，没有功能入口。要生效须：上架含声明的版本后在「小艺开放平台 → 资源库 → 意图框架」完善草稿并提交审核；调试期验证还要申请「技能调用方案」并开「开发者选项 → 意图框架调试」。
+
+### 3.50 朗读（CoreSpeechKit textToSpeech）的两个关键点（2026-12-31 真机）
+
+- `CompleteResponse.type`：0 = 合成完毕（此时音频刚开始/还在播），1 = 播放完毕。**只能在 type === 1 时清「正在朗读」状态**，否则按钮提前回落、再点会排队叠出第二条语音。
+- 引擎单例复用（`common/Tts.ets`），`online: 1` 就是离线模式（不是联网）；正在朗读的条目 id 放 AppStorage `ttsSpeakingId`，列表卡片与详情页共用。退后台（EntryAbility.onBackground）要 `stopSpeak()`，销毁时 `releaseTts()`。
+- 分享单条文本用 `systemShare.ShareController`（`general.text`，`SelectionMode.SINGLE`），封装在 `common/ShareUtil.ets`，取消 / 异常只记日志。

@@ -14,6 +14,7 @@
  * 摘录卡片可补写感悟、删掉、或点「原文 ↗」跳回书里那一段。
  */
 
+import { common } from '@kit.AbilityKit';
 import { EntryRow, EntryType, ExcerptRow } from '../db/Models';
 import {
   listEntriesByChip, toggleFavorite, countEntries, displayTags
@@ -25,6 +26,8 @@ import {
 } from '../common/Bus';
 import { C, S, SERIF } from '../common/Theme';
 import { formatDotDate } from '../common/DateUtil';
+import { stopSpeak, toggleSpeak } from '../common/Tts';
+import { shareText } from '../common/ShareUtil';
 import { PageHead, EmptyState } from './Parts';
 
 /** 分类只按标签一个维度；「剪藏」是类型不是分类 */
@@ -53,9 +56,17 @@ export struct QuoteView {
   private chipScroller: Scroller = new Scroller();
   private listScroller: Scroller = new Scroller();
 
+  /** 正在朗读的条目 id（common/Tts 写 AppStorage）；摘录卡片据此显示「■ 停」 */
+  @StorageLink('ttsSpeakingId') speakingId: string = '';
+
   // 补写 / 修改摘录感悟的浮层：editingId 非空即打开
   @State editingId: string = '';
   @State noteDraft: string = '';
+
+  aboutToDisappear(): void {
+    // 切走 tab / 页面销毁时别让声音跟过去
+    stopSpeak();
+  }
 
   async aboutToAppear(): Promise<void> {
     // 从今日页点旧摘录进来：一次性切到摘录入口；标记取完就清，下一次普通切到语录页仍默认看语录
@@ -114,6 +125,7 @@ export struct QuoteView {
    * 点任一标签 / 全部就退出摘录模式。再点当前已选的 chip 不做任何事。
    */
   private async goChip(chip: string): Promise<void> {
+    stopSpeak();
     if (chip === CHIP_EXCERPT) {
       if (this.excerptMode) {
         return;
@@ -201,9 +213,31 @@ export struct QuoteView {
     } catch (e) {
       return;
     }
+    // 删掉的这条如果正在朗读，先把声音停掉
+    if (this.speakingId === item.id) {
+      stopSpeak();
+    }
     await removeExcerpt(item.id);
     bumpRevision();
     await this.load();
+  }
+
+  /** 朗读一条摘录：读原文，不读感悟（感悟是自己写的，听原文才是回看） */
+  private async speakExcerpt(item: ExcerptRow): Promise<void> {
+    const ok: boolean = await toggleSpeak(item.id, item.quoteText);
+    if (!ok) {
+      this.getUIContext().getPromptAction().showToast({ message: '这台设备暂时无法朗读', duration: 1800 });
+    }
+  }
+
+  /** 分享一条摘录：原文 + 出处 + 感悟（有的话） */
+  private shareExcerpt(item: ExcerptRow): void {
+    let body: string = `${item.quoteText}\n—— ${item.bookTitle}`;
+    if (item.note !== null && item.note.length > 0) {
+      body = `${body}\n\n${item.note}`;
+    }
+    shareText(getContext(this) as common.UIAbilityContext, body, '简忆 · 摘录').catch((): void => {
+    });
   }
 
   /**
@@ -412,18 +446,35 @@ export struct QuoteView {
         Text('原文 ↗')
           .fontSize(10.5)
           .fontColor(C.cinnabar)
-          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-          .onClick(() => openExcerptSource(item.bookId, item.chapter, item.paraIndex))
+          .padding({ left: 12, right: 8, top: 8, bottom: 8 })
+          .onClick(() => {
+            // 跳回书里那一段：别让朗读声跟着进阅读页
+            stopSpeak();
+            openExcerptSource(item.bookId, item.chapter, item.paraIndex);
+          })
+        Text(this.speakingId === item.id ? '■ 停' : '朗读')
+          .fontSize(10.5)
+          .fontColor(this.speakingId === item.id ? C.cinnabar : C.ink3)
+          .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+          .onClick(() => {
+            this.speakExcerpt(item).catch((): void => {
+            });
+          })
         Blank()
+        Text('分享')
+          .fontSize(10.5)
+          .fontColor(C.ink3)
+          .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+          .onClick(() => this.shareExcerpt(item))
         Text(item.note === null || item.note.length === 0 ? '补一句' : '改一句')
           .fontSize(10.5)
           .fontColor(C.ink3)
-          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .padding({ left: 8, right: 8, top: 8, bottom: 8 })
           .onClick(() => this.startEdit(item))
         Text('删除')
           .fontSize(10.5)
           .fontColor(C.ink3)
-          .padding({ left: 12, right: 8, top: 8, bottom: 8 })
+          .padding({ left: 8, right: 8, top: 8, bottom: 8 })
           .onClick(() => this.confirmRemove(item))
       }
       .width('100%')

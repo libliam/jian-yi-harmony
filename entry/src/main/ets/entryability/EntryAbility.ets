@@ -12,6 +12,7 @@ import {
 import { isLockEnabled, lock } from '../common/AppLock';
 import { syncOrientation } from '../common/ScreenOrient';
 import { tryPeriodicBackup } from '../common/AutoBackup';
+import { releaseTts, stopSpeak } from '../common/Tts';
 
 const DOMAIN = 0x0000;
 
@@ -73,6 +74,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onDestroy');
+    releaseTts();
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
@@ -145,6 +147,8 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
+    // 退到后台停止朗读（不做后台播放，避免被系统掐断或占着音频焦点）
+    stopSpeak();
     // 退到后台立即置锁。用 fire-and-forget + catch，不阻塞生命周期。
     isLockEnabled(this.context).then((enabled: boolean) => {
       if (enabled) {

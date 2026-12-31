@@ -12,6 +12,8 @@ import { latestMood, listMoods, addMood } from '../db/MoodRepo';
 import { getEntry, toggleFavorite, removeEntry } from '../db/EntryRepo';
 import { bumpRevision, closeSub, openSheet, openEdit } from '../common/Bus';
 import { cancelHabitReminder } from '../common/BizReminder';
+import { stopSpeak, toggleSpeak } from '../common/Tts';
+import { shareText } from '../common/ShareUtil';
 import { C, S, SERIF, SANS, MOOD_LABELS } from '../common/Theme';
 import {
   DayCell, today, currentWeek, lastSevenDays, lastNDays,
@@ -57,13 +59,21 @@ export struct SubPages {
   @State moodRows: MoodRow[] = [];
   @State moodLevel: number = 0;
   @State entry: EntryRow | null = null;
+  /** 正在朗读的条目 id（common/Tts 写 AppStorage）；同一条显示「停止」 */
+  @StorageLink('ttsSpeakingId') speakingId: string = '';
 
   async aboutToAppear(): Promise<void> {
     await this.load();
   }
 
+  aboutToDisappear(): void {
+    // 离开详情页即停朗读，不让声音跟到别的页面去
+    stopSpeak();
+  }
+
   onSubChange(): void {
     if (this.subPage.length > 0) {
+      stopSpeak();
       this.load();
     }
   }
@@ -255,9 +265,37 @@ export struct SubPages {
     if (e === null) {
       return;
     }
+    stopSpeak();
     await removeEntry(e.id);
     bumpRevision();
     closeSub();
+  }
+
+  private speakingThis(): boolean {
+    const e: EntryRow | null = this.entry;
+    return e !== null && this.speakingId === e.id;
+  }
+
+  private async speakQuote(): Promise<void> {
+    const e: EntryRow | null = this.entry;
+    if (e === null) {
+      return;
+    }
+    const ok: boolean = await toggleSpeak(e.id, e.content);
+    if (!ok) {
+      this.getUIContext().getPromptAction().showToast({ message: '这台设备暂时无法朗读', duration: 1800 });
+    }
+  }
+
+  private shareQuote(): void {
+    const e: EntryRow | null = this.entry;
+    if (e === null) {
+      return;
+    }
+    const src: string = this.quoteSrc();
+    const body: string = src.length > 0 ? `${e.content}\n—— ${src}` : e.content;
+    shareText(getContext(this) as common.UIAbilityContext, body, '简忆 · 摘录').catch((): void => {
+    });
   }
 
   private doneCount(): number {
@@ -691,6 +729,33 @@ export struct SubPages {
         .alignSelf(ItemAlign.Start)
 
       Row() {
+        Button(this.speakingThis() ? '■ 停止' : '朗读')
+          .layoutWeight(1)
+          .fontSize(12)
+          .fontColor(this.speakingThis() ? C.cinnabar : C.ink2)
+          .backgroundColor(C.paper)
+          .border({ width: 1, color: C.rule })
+          .borderRadius(S.smallRadius)
+          .padding({ top: 13, bottom: 13 })
+          .onClick(() => {
+            this.speakQuote().catch((): void => {
+            });
+          })
+        Button('分享')
+          .layoutWeight(1)
+          .fontSize(12)
+          .fontColor(C.ink2)
+          .backgroundColor(C.paper)
+          .border({ width: 1, color: C.rule })
+          .borderRadius(S.smallRadius)
+          .padding({ top: 13, bottom: 13 })
+          .margin({ left: 10 })
+          .onClick(() => this.shareQuote())
+      }
+      .width('100%')
+      .margin({ top: 26 })
+
+      Row() {
         Button(this.entryFavorite() === 1 ? '★ 已收藏' : '☆ 收藏')
           .layoutWeight(1)
           .fontSize(12)
@@ -712,7 +777,7 @@ export struct SubPages {
           .onClick(() => this.remove())
       }
       .width('100%')
-      .margin({ top: 26 })
+      .margin({ top: 10 })
     }
   }
 
